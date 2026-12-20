@@ -78,7 +78,7 @@ Wrong values are stopped in the browser first, and the server checks everything 
 | GET | /api/requests?status=open\|fulfilled | request board (open ones include `helpers`) |
 | POST | /api/requests | post a request |
 | PUT | /api/requests/:id/fulfill, /reopen | change request status |
-| GET | /api/stats, /api/cities | numbers on the home page, city suggestions |
+| GET | /api/stats, /api/cities | numbers on the home page, the city list for dropdowns |
 
 ## How it works (30 seconds)
 Browser (script.js) --fetch--> Express routes (server.js) --SQL--> SQLite (blood.db)
