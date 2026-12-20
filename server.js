@@ -39,9 +39,9 @@ function mustManage(req, r) {
   if (!isAdmin(req) && r.user_id !== req.user.id) v.fail('You can only change your own requests.', 403);
 }
 
-// ---------- PUBLIC: search donors ----------
+// ---------- search donors (logged-in users only: the list has phone numbers) ----------
 // Only eligible, available donors are returned. compatible=1 adds groups that can safely give.
-app.get('/api/donors', (req, res) => {
+app.get('/api/donors', requireUser, (req, res) => {
   const group = v.GROUPS.includes(req.query.group) ? req.query.group : '';
   const city = v.CITIES.includes(req.query.city) ? req.query.city : '';
   const groups = group ? (req.query.compatible === '1' ? v.COMPAT[group] : [group]) : v.GROUPS;
@@ -55,7 +55,7 @@ app.get('/api/donors', (req, res) => {
 });
 
 // Every donor with their status (shows the 90-day rule clearly). Suspended accounts are hidden.
-app.get('/api/donors/all', (req, res) => {
+app.get('/api/donors/all', requireUser, (req, res) => {
   res.json(db.prepare(`
     SELECT id, name, blood_group, city, phone, last_donation, available,
            CASE WHEN ${ELIGIBLE} THEN 1 ELSE 0 END AS eligible,
@@ -79,7 +79,7 @@ app.put('/api/donors/:id/donated', requireUser, (req, res) => {
 // ---------- PUBLIC: request board ----------
 // ?status=open (default) or ?status=fulfilled. Cancelled requests are not shown.
 // Open requests get "helpers" (eligible donors in that city who can give) and "accepted" (donors who said yes).
-app.get('/api/requests', (req, res) => {
+app.get('/api/requests', requireUser, (req, res) => {
   const done = req.query.status === 'fulfilled' ? 1 : 0;
   const rows = db.prepare(`
     SELECT r.*, (SELECT COUNT(*) FROM responses WHERE request_id = r.id AND status = 'accepted') AS accepted

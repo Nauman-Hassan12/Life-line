@@ -3,9 +3,14 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert');
 const h = require('./helpers');
 
-before(h.start);
 after(h.stop);
 const guest = h.client();
+// donor and request lists need a login, so reading is done as the demo requester
+let viewer;
+before(async () => {
+  await h.start();
+  viewer = await h.logIn('requester@lifeline.test', 'Demo@1234');
+});
 const register = (form) => guest('/api/auth/register', 'POST', form);
 const errorOf = async (form) => (await register(form)).data.error || '';
 
@@ -115,8 +120,8 @@ test('login is rate limited', async () => {
   assert.match(last.data.error, /Too many attempts/);
 });
 
-test('protected endpoints need a login', async () => {
-  const calls = [['/api/me/dashboard'], ['/api/requests', 'POST', h.requestForm()], ['/api/me/availability', 'PUT', { available: false }],
+test('protected endpoints (including donor and request lists) need a login', async () => {
+  const calls = [['/api/donors?group=O%2B'], ['/api/donors/all'], ['/api/requests'], ['/api/me/dashboard'], ['/api/requests', 'POST', h.requestForm()], ['/api/me/availability', 'PUT', { available: false }],
     ['/api/me/donations', 'POST', { date: '2024-01-01' }], ['/api/admin/overview'], ['/api/reports', 'POST', { target_type: 'request', target_id: 1, reason: 'Fake request' }],
     ['/api/auth/password', 'POST', {}], ['/api/requests/1/fulfill', 'PUT'], ['/api/requests/1/respond', 'POST', { status: 'accepted' }]];
   for (const [url, method, body] of calls) assert.strictEqual((await guest(url, method, body)).status, 401, url);
@@ -209,9 +214,9 @@ test('donor dashboard: incoming requests, accept/decline, availability, donation
   const id = dash.donor.id;
   assert.strictEqual((await donor('/api/me/availability', 'PUT', { available: 'no' })).status, 400);
   await donor('/api/me/availability', 'PUT', { available: false });
-  assert.ok(!(await guest('/api/donors?city=Peshawar')).data.some((d) => d.id === id));
+  assert.ok(!(await viewer('/api/donors?city=Peshawar')).data.some((d) => d.id === id));
   await donor('/api/me/availability', 'PUT', { available: true });
-  assert.ok((await guest('/api/donors?city=Peshawar')).data.some((d) => d.id === id));
+  assert.ok((await viewer('/api/donors?city=Peshawar')).data.some((d) => d.id === id));
 
   // record a donation -> the server works out eligibility
   assert.strictEqual((await donor('/api/me/donations', 'POST', { date: '2999-01-01' })).status, 400);
@@ -275,7 +280,7 @@ test('profile editing is validated and kept unique', async () => {
   assert.strictEqual((await edit(a, { name: '<b>x</b>' })).status, 400);
   assert.strictEqual((await edit(a, { city: 'Gotham' })).status, 400);
   assert.strictEqual((await edit(a, {})).status, 200);
-  const found = (await guest('/api/donors?city=Quetta&group=A%2B')).data.find((d) => d.name === 'Edited Person');
+  const found = (await viewer('/api/donors?city=Quetta&group=A%2B')).data.find((d) => d.name === 'Edited Person');
   assert.ok(found, 'the edited donor shows up in the new city');
 });
 
@@ -294,7 +299,7 @@ test('admin: statistics, suspend, review, reports', async () => {
   assert.strictEqual((await donor('/api/me/dashboard')).status, 401);
   const login = await h.client()('/api/auth/login', 'POST', { email: donorForm.email, password: donorForm.password });
   assert.strictEqual(login.status, 403);
-  assert.ok(!(await guest('/api/donors?city=Gujranwala')).data.some((d) => d.name === donorForm.name && d.phone === donor.user.phone));
+  assert.ok(!(await viewer('/api/donors?city=Gujranwala')).data.some((d) => d.name === donorForm.name && d.phone === donor.user.phone));
   await admin(`/api/admin/users/${donor.user.id}/status`, 'PUT', { status: 'active' });
   await h.logIn(donorForm.email, donorForm.password);
 
@@ -304,7 +309,7 @@ test('admin: statistics, suspend, review, reports', async () => {
   assert.strictEqual((await admin(`/api/admin/users/${adminId}/status`, 'PUT', { status: 'suspended' })).status, 403);
 
   // complaints
-  const reqId = (await guest('/api/requests')).data[0].id;
+  const reqId = (await viewer('/api/requests')).data[0].id;
   assert.strictEqual((await requester('/api/reports', 'POST', { target_type: 'request', target_id: reqId, reason: 'no' })).status, 400);
   assert.strictEqual((await requester('/api/reports', 'POST', { target_type: 'request', target_id: 99999, reason: 'Fake request' })).status, 404);
   assert.strictEqual((await requester('/api/reports', 'POST', { target_type: 'request', target_id: reqId, reason: 'Phone number does not work' })).status, 201);
@@ -312,4 +317,21 @@ test('admin: statistics, suspend, review, reports', async () => {
   assert.strictEqual(report.status, 'open');
   assert.strictEqual((await admin(`/api/admin/reports/${report.id}`, 'PUT', { status: 'resolved' })).status, 200);
   assert.ok((await admin('/api/admin/overview')).data.outbox.length > 0);       // the demo email outbox
+});
+
+test('a login cookie only works for the account it was made for', async () => {
+  const c = await h.signUp(h.requesterForm());
+  assert.strictEqual((await c('/api/auth/me')).data.user.id, c.user.id);
+  // if this user id belonged to someone else (another copy of the database), the cookie must not work
+  h.db.prepare('UPDATE users SET email = ? WHERE id = ?').run(`other${c.user.id}@test.pk`, c.user.id);
+  assert.strictEqual((await c('/api/auth/me')).data.user, null);
+  assert.strictEqual((await c('/api/me/dashboard')).status, 401);
+});
+
+test('changing your own email keeps you logged in', async () => {
+  const form = h.requesterForm();
+  const c = await h.signUp(form);
+  const r = await c('/api/me/profile', 'PUT', { name: form.name, phone: form.phone, email: `new${c.user.id}@test.pk` });
+  assert.strictEqual(r.status, 200);
+  assert.strictEqual((await c('/api/auth/me')).data.user.email, `new${c.user.id}@test.pk`);
 });

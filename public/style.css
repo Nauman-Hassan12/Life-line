@@ -188,3 +188,10 @@ table.data td.actions button{margin:0 4px 4px 0}
   .navbtn{padding:8px 12px}
   .dash-grid{grid-template-columns:1fr}
 }
+
+/* ---------- login page welcome ---------- */
+.welcome{max-width:640px;margin:8px auto 10px;text-align:center}
+.welcome h1{font-size:clamp(1.8rem,4.5vw,2.8rem)}
+.welcome p{color:#444a57;margin:12px auto 0;max-width:52ch}
+[data-view=login] .section-head{justify-content:center}
+.hint.demo{margin-top:10px;font-size:.85rem;word-break:break-word}

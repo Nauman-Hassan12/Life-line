@@ -5,9 +5,14 @@ const assert = require('node:assert');
 const h = require('./helpers');
 const { CITIES, DONORS, REQUESTS } = require('../seed');
 
-before(h.start);
 after(h.stop);
 const guest = h.client();
+// donor and request lists need a login, so reading is done as the demo requester
+let viewer;
+before(async () => {
+  await h.start();
+  viewer = await h.logIn('requester@lifeline.test', 'Demo@1234');
+});
 
 test('demo data is created and stats add up', async () => {
   const { data } = await guest('/api/stats');
@@ -22,7 +27,7 @@ test('demo data is created and stats add up', async () => {
 
 test('a donor who signs up can be found in search', async () => {
   await h.signUp(h.donorForm({ name: 'Search Me', blood_group: 'O-', city: 'Multan' }));
-  const { data } = await guest('/api/donors?group=O-&city=Multan');
+  const { data } = await viewer('/api/donors?group=O-&city=Multan');
   assert.ok(data.some((d) => d.name === 'Search Me'));
   assert.ok(!('user_id' in data[0]) && !('password_hash' in data[0]));
 });
@@ -64,12 +69,12 @@ test('bad input gets a clear JSON error, never a crash', async () => {
 test('a donor who just donated is hidden from search for 90 days', async () => {
   const donor = await h.signUp(h.donorForm({ name: 'Just Gave', city: 'Sialkot' }));
   const id = (await donor('/api/me/dashboard')).data.donor.id;
-  assert.ok((await guest('/api/donors?city=Sialkot')).data.some((d) => d.id === id));
+  assert.ok((await viewer('/api/donors?city=Sialkot')).data.some((d) => d.id === id));
 
   assert.strictEqual((await guest(`/api/donors/${id}/donated`, 'PUT')).status, 401);        // visitors cannot
   assert.strictEqual((await donor(`/api/donors/${id}/donated`, 'PUT')).status, 200);        // the donor can
-  assert.ok(!(await guest('/api/donors?city=Sialkot')).data.some((d) => d.id === id));
-  const all = (await guest('/api/donors/all')).data.find((d) => d.id === id);
+  assert.ok(!(await viewer('/api/donors?city=Sialkot')).data.some((d) => d.id === id));
+  const all = (await viewer('/api/donors/all')).data.find((d) => d.id === id);
   assert.strictEqual(all.eligible, 0);
   assert.ok(all.next_date);
   const admin = await h.admin();
@@ -77,8 +82,8 @@ test('a donor who just donated is hidden from search for 90 days', async () => {
 });
 
 test('compatible search: an AB+ patient can receive from every group', async () => {
-  const exact = (await guest('/api/donors?group=AB%2B&compatible=0')).data;
-  const compat = (await guest('/api/donors?group=AB%2B&compatible=1')).data;
+  const exact = (await viewer('/api/donors?group=AB%2B&compatible=0')).data;
+  const compat = (await viewer('/api/donors?group=AB%2B&compatible=1')).data;
   assert.ok(compat.length > exact.length);
   assert.strictEqual(compat[0].blood_group, 'AB+');          // exact matches come first
 });
@@ -87,17 +92,17 @@ test('requests: post, count helpers, fulfil, reopen and cancel', async () => {
   const requester = await h.signUp(h.requesterForm());
   const r = await requester('/api/requests', 'POST', h.requestForm({ blood_group: 'O+', city: 'Islamabad' }));
   assert.strictEqual(r.status, 201);
-  const open = (await guest('/api/requests')).data.find((x) => x.id === r.data.id);
+  const open = (await viewer('/api/requests')).data.find((x) => x.id === r.data.id);
   assert.strictEqual(open.helpers, 2);                        // Ahmed (O-) and Usman (O+) in Islamabad
   assert.strictEqual(open.can_manage, false);                 // a visitor cannot manage it
   assert.strictEqual((await requester('/api/requests')).data.find((x) => x.id === r.data.id).can_manage, true);
 
   await requester(`/api/requests/${r.data.id}/fulfill`, 'PUT');
-  assert.ok((await guest('/api/requests?status=fulfilled')).data.some((x) => x.id === r.data.id));
+  assert.ok((await viewer('/api/requests?status=fulfilled')).data.some((x) => x.id === r.data.id));
   await requester(`/api/requests/${r.data.id}/reopen`, 'PUT');
-  assert.ok((await guest('/api/requests')).data.some((x) => x.id === r.data.id));
+  assert.ok((await viewer('/api/requests')).data.some((x) => x.id === r.data.id));
   await requester(`/api/requests/${r.data.id}/cancel`, 'PUT');
-  assert.ok(!(await guest('/api/requests')).data.some((x) => x.id === r.data.id));
+  assert.ok(!(await viewer('/api/requests')).data.some((x) => x.id === r.data.id));
 });
 
 test('request fields are checked', async () => {

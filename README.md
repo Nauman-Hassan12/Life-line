@@ -33,17 +33,25 @@ the admin account is created only by the server (see Deploy below).
 
 Note: Vercel only allows writing to `/tmp`, so on Vercel the database is `/tmp/blood.db`.
 It starts with the demo data and **resets whenever Vercel restarts the app** (accounts made there disappear too).
+Vercel can also run more than one copy at once: the demo accounts work on every copy, but a new account
+lives only in the copy where it was made, so it may need to be created again after a restart.
 That is fine for a demo; for data that is kept forever, run it locally or use a hosted database.
 
 ## Run the tests
     npm test
-31 automated tests (node:test, temporary database, blood.db is never touched):
+33 automated tests (node:test, temporary database, blood.db is never touched):
 - test/api.test.js: search, the 90-day rule, compatible groups, requests (post, edit, cancel, fulfil), input checks.
 - test/auth.test.js: sign up, password hashing, login errors, rate limiting, cookies, roles,
   ownership, forged sessions, password change/reset, email verification, admin tools.
 
+## How it opens
+Visitors see only **Log in** and **Sign up**. After login each person lands on the dashboard for their role
+(donor, requester or admin), and the Find blood, Requests and All donors tabs appear.
+Donor and request lists need a login on the server too, because they contain phone numbers.
+If a session ends (logged out elsewhere, password changed, suspended) the page goes back to the login screen.
+
 ## Features
-**Everyone (no login)**
+**Every logged-in user**
 - Find blood by group and city; donors who gave blood in the last 90 days, paused donors and suspended accounts are hidden.
 - "Also show compatible groups", Call / WhatsApp buttons, a "who can give to whom" chart.
 - Urgent requests board and the All donors list.
@@ -79,7 +87,8 @@ The server never trusts the role, user id or owner sent by the browser: it reads
 
 ## Security in short
 - Passwords are hashed with **bcrypt** (never stored or sent back as text).
-- Login sets an **HttpOnly, SameSite** cookie signed with HMAC-SHA256 (`user id . version . expiry . signature`).
+- Login sets an **HttpOnly, SameSite** cookie signed with HMAC-SHA256 (`user id . version . expiry . email check . signature`).
+  The email check means a cookie only works for the account it was made for.
   Changing or resetting the password bumps the version, which logs out every old session.
 - Login errors are generic ("Email or password is incorrect.") and login / sign up / reset are **rate limited**.
 - Every protected route checks login (401), role (403) and ownership (403/404).
@@ -111,8 +120,9 @@ A donor who registered before accounts existed can sign up with the same phone n
 ## API (main routes)
 | Method | URL | Who |
 |---|---|---|
-| GET | /api/donors?group=&city=&compatible=1, /api/donors/all | everyone |
-| GET | /api/requests?status=open\|fulfilled, /api/stats, /api/cities | everyone |
+| GET | /api/donors?group=&city=&compatible=1, /api/donors/all | logged in |
+| GET | /api/requests?status=open\|fulfilled | logged in |
+| GET | /api/stats, /api/cities | everyone |
 | POST | /api/auth/register, /login, /logout, /forgot, /reset, /verify | everyone |
 | GET | /api/auth/me, /api/me/dashboard | logged in |
 | PUT | /api/me/profile, /api/me/availability; POST /api/auth/password | logged in |

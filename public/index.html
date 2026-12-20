@@ -11,20 +11,20 @@
 <body>
 
 <header class="top">
-  <a class="brand" href="#find"><span class="drop"></span>LifeLine</a>
+  <a class="brand" href="#"><span class="drop"></span>LifeLine</a>
   <nav>
-    <a href="#find" data-tab="find">Find blood</a>
-    <a href="#requests" data-tab="requests">Requests <span class="count" id="reqBadge">0</span></a>
-    <a href="#donors" data-tab="donors">All donors</a>
+    <a href="#dashboard" data-tab="dashboard" class="member" hidden>My dashboard <span class="count" id="notifBadge" hidden>0</span></a>
+    <a href="#find" data-tab="find" class="member" hidden>Find blood</a>
+    <a href="#requests" data-tab="requests" class="member" hidden>Requests <span class="count" id="reqBadge">0</span></a>
+    <a href="#donors" data-tab="donors" class="member" hidden>All donors</a>
     <a href="#login" data-tab="login" class="guest">Log in</a>
     <a href="#register" data-tab="register" class="guest">Sign up</a>
-    <a href="#dashboard" data-tab="dashboard" class="member" hidden>My account <span class="count" id="notifBadge" hidden>0</span></a>
     <button type="button" id="logoutBtn" class="member navbtn" hidden>Log out</button>
   </nav>
 </header>
 
 <!-- ============ TAB 1: FIND BLOOD ============ -->
-<div data-view="find">
+<div data-view="find" hidden>
   <section class="hero">
     <div class="hero-text">
       <h1>Someone near you needs blood <em>right now.</em></h1>
@@ -122,7 +122,11 @@
 </main>
 
 <!-- ============ TAB 5: LOG IN / FORGOT / RESET PASSWORD ============ -->
-<main data-view="login" hidden>
+<main data-view="login">
+  <div class="welcome">
+    <h1>Someone near you needs blood <em>right now.</em></h1>
+    <p>LifeLine connects blood donors with patients. Log in, or create a free account as a donor or as someone who needs blood.</p>
+  </div>
   <div class="section-head"><h2 id="loginTitle">Log in</h2></div>
   <form id="loginForm" class="card form narrow" novalidate>
     <label for="l_email">Email</label><input id="l_email" type="email" maxlength="254" required autocomplete="username">
@@ -130,6 +134,7 @@
     <p class="form-error" id="loginError" role="alert"></p>
     <button class="btn">Log in</button>
     <p class="hint center"><button type="button" class="link" id="showForgot">Forgot password?</button> · <a href="#register">Create an account</a></p>
+    <p class="hint center demo">Demo: <b>ahmed@lifeline.test</b> (donor) or <b>requester@lifeline.test</b>, password <b>Demo@1234</b></p>
   </form>
   <form id="forgotForm" class="card form narrow" novalidate hidden>
     <p>Enter your email and we will send you a link to choose a new password.</p>

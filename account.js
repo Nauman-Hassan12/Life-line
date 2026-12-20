@@ -172,6 +172,7 @@ router.put('/me/profile', requireUser, (req, res) => {
   });
   const changedEmail = email !== u.email;
   const link = changedEmail ? sendVerification(req, { ...u, email, name }) : undefined;
+  if (changedEmail) startSession(req, res, { ...u, email });     // the login cookie is tied to the email
   res.json({ ok: true, email_changed: changedEmail, demo_verify_link: link });
 });
 

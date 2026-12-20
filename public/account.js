@@ -150,8 +150,7 @@ $('logoutBtn').onclick = async () => {
   dash = adminData = null;
   updateNav();
   toast('You are logged out.');
-  location.hash = 'find';
-  refreshAll();
+  location.hash = 'login';
 };
 
 // ---------- report a donor or request ----------

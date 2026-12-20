@@ -33,6 +33,13 @@ async function api(url, method = 'GET', body) {
     throw new Error('Cannot reach the server. Is it running?');
   }
   const data = await res.json().catch(() => ({}));
+  // Session ended (expired, password changed, suspended): go back to the login page
+  if (res.status === 401 && me && !url.startsWith('/api/auth/')) {
+    me = null;
+    updateNav();
+    location.hash = 'login';
+    toast('Please log in again.', true);
+  }
   if (!res.ok) throw new Error(data.error || 'Something went wrong. Please try again.');
   return data;
 }
@@ -81,12 +88,16 @@ async function busy(button, work) {
 const errorBox = (msg) => `<div class="empty">${esc(msg)}</div>`;
 
 // ---------- TABS: the URL hash (#find, #requests...) decides which tab shows ----------
+// Visitors only see Log in and Sign up. After login, the dashboard for the user's role opens first.
+const GUEST_TABS = ['login', 'register'];
 function route() {
   const hash = location.hash.slice(1);
   let tab = hash.split('=')[0];
   if (tab === 'verify' || tab === 'reset') tab = openAccountLink(hash);   // links from emails (account.js)
-  if (!TABS.includes(tab)) tab = 'find';
-  if (tab === 'dashboard' && !me) tab = 'login';                        // must be logged in
+  if (!TABS.includes(tab)) tab = me ? 'dashboard' : 'login';
+  if (!me && !GUEST_TABS.includes(tab)) tab = 'login';                    // must log in first
+  if (me && GUEST_TABS.includes(tab)) tab = 'dashboard';                  // already logged in
+  if (location.hash.slice(1) !== tab && !hash.includes('=')) history.replaceState(null, '', '#' + tab);
   if (tab === 'dashboard') loadDashboard();
   document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.dataset.view !== tab));
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
@@ -419,6 +430,7 @@ $('compat').onchange = loadDonors;
 $('cityInput').onchange = loadDonors;
 
 function refreshAll() {
+  if (!me) return;                     // nothing to load until someone logs in
   loadStats().catch(() => toast('Cannot reach the server. Is it running?', true));
   loadDonors();
   loadRequests();
