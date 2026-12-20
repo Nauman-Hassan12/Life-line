@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LifeLine · Blood Donor Finder</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,700;12..96,800&family=DM+Sans:wght@400;500;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <a class="brand" href="#find"><span class="drop"></span>LifeLine</a>
+  <nav>
+    <a href="#find" data-tab="find">Find blood</a>
+    <a href="#requests" data-tab="requests">Requests <span class="count" id="reqBadge">0</span></a>
+    <a href="#donors" data-tab="donors">All donors</a>
+    <a href="#register" data-tab="register">Become a donor</a>
+  </nav>
+</header>
+
+<!-- ============ TAB 1: FIND BLOOD ============ -->
+<div data-view="find">
+  <section class="hero">
+    <div class="hero-text">
+      <h1>Someone near you needs blood <em>right now.</em></h1>
+      <p>Search donors by blood group and city. Donors who gave blood in the last 90 days are hidden automatically, so every name you see can help today.</p>
+      <div class="stats">
+        <div><b id="statDonors">0</b><span>registered donors</span></div>
+        <div><b id="statAvail">0</b><span>can donate today</span></div>
+        <div><b id="statReq">0</b><span>open requests</span></div>
+      </div>
+    </div>
+
+    <div class="card search">
+      <h2>Find a donor</h2>
+      <p class="label">Blood group needed</p>
+      <div class="groups" id="groupPicker"></div>
+      <label class="label" for="cityInput">City</label>
+      <input id="cityInput" list="cities" maxlength="60" placeholder="e.g. Islamabad" autocomplete="off">
+      <label class="check"><input type="checkbox" id="compat" checked> Also show compatible groups <span class="muted">(O- can give to anyone)</span></label>
+      <button class="btn" id="searchBtn">Search donors</button>
+    </div>
+  </section>
+
+  <main>
+    <div class="section-head">
+      <h2>Available donors</h2>
+      <span id="resultCount" class="muted"></span>
+    </div>
+    <div id="donorList" class="grid"></div>
+
+    <details class="card chart">
+      <summary>Who can give blood to whom?</summary>
+      <p class="muted">Tick = this donor group can give to this patient group. Search uses this table when "compatible groups" is on.</p>
+      <div class="table-wrap"><table id="compatTable"></table></div>
+    </details>
+  </main>
+</div>
+
+<!-- ============ TAB 2: REQUESTS ============ -->
+<main data-view="requests" hidden>
+  <div class="section-head">
+    <h2>Need blood urgently</h2>
+    <button class="btn small" id="openRequest">Post a request</button>
+  </div>
+  <div class="seg">
+    <button data-status="open" class="on">Open <span id="segOpen">0</span></button>
+    <button data-status="fulfilled">Fulfilled <span id="segDone">0</span></button>
+  </div>
+  <div id="requestList" class="grid"></div>
+</main>
+
+<!-- ============ TAB 3: ALL DONORS ============ -->
+<main data-view="donors" hidden>
+  <div class="section-head">
+    <h2>All registered donors</h2>
+    <span id="allCount" class="muted"></span>
+  </div>
+  <input id="allFilter" class="filter" type="search" maxlength="40" placeholder="Filter by name, city or blood group (e.g. O-)">
+  <p class="intro">Donors who gave blood less than 90 days ago are not shown in search. Here you can see when they become available again.</p>
+  <div id="allDonors" class="grid"></div>
+</main>
+
+<!-- ============ TAB 4: REGISTER ============ -->
+<main data-view="register" hidden>
+  <div class="section-head"><h2>Become a donor</h2></div>
+  <form id="donorForm" class="card form">
+    <div class="row">
+      <div><label for="d_name">Full name</label><input id="d_name" required minlength="3" maxlength="60" autocomplete="name"></div>
+      <div><label for="d_phone">Phone</label><input id="d_phone" type="tel" inputmode="tel" maxlength="16" placeholder="0300-1234567" required></div>
+    </div>
+    <div class="row">
+      <div><label for="d_group">Blood group</label><select id="d_group" required></select></div>
+      <div><label for="d_city">City</label><input id="d_city" list="cities" maxlength="60" required></div>
+    </div>
+    <label for="d_last">Last donation date <span class="muted">(leave empty if you never donated)</span></label>
+    <input type="date" id="d_last">
+    <p id="eligHint" class="hint" aria-live="polite"></p>
+    <button class="btn">Register as donor</button>
+  </form>
+</main>
+
+<dialog id="requestDialog">
+  <form id="requestForm" class="form">
+    <h2>Post an urgent request</h2>
+    <div class="row">
+      <div><label for="r_patient">Patient name</label><input id="r_patient" required maxlength="60"></div>
+      <div><label for="r_group">Blood group</label><select id="r_group" required></select></div>
+    </div>
+    <div class="row">
+      <div><label for="r_hospital">Hospital</label><input id="r_hospital" required maxlength="80"></div>
+      <div><label for="r_city">City</label><input id="r_city" list="cities" maxlength="60" required></div>
+    </div>
+    <label for="r_phone">Contact phone</label><input id="r_phone" type="tel" inputmode="tel" maxlength="16" placeholder="0300-1234567" required>
+    <label for="r_note">Note <span class="muted">(optional)</span></label>
+    <input id="r_note" maxlength="160" placeholder="How many bags, by when?">
+    <div class="row">
+      <button class="btn ghost" type="button" id="closeRequest">Cancel</button>
+      <button class="btn">Post request</button>
+    </div>
+  </form>
+</dialog>
+
+<datalist id="cities"></datalist>
+<div id="toast" role="status" aria-live="polite"></div>
+<footer>LifeLine · Web course project · Always confirm eligibility with a doctor or blood bank.</footer>
+<script src="script.js"></script>
+</body>
+</html>
