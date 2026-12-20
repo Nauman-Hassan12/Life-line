@@ -21,7 +21,7 @@ test('donor registration: valid account, unique ID, hashed password', async () =
   assert.strictEqual(donor.user.role, 'donor');
   assert.strictEqual(donor.user.email_verified, false);
   assert.ok(!('password_hash' in donor.user));
-  const row = h.db.prepare('SELECT password_hash FROM users WHERE id = ?').get(donor.user.id);
+  const row = (await h.db.get('SELECT password_hash FROM users WHERE id = ?', donor.user.id));
   assert.match(row.password_hash, /^\$2[aby]\$10\$/);                     // bcrypt
   assert.ok(!row.password_hash.includes(h.PASSWORD));
   const dash = (await donor('/api/me/dashboard')).data;
@@ -33,7 +33,7 @@ test('requester registration', async () => {
   const r = await h.signUp(h.requesterForm({ blood_group: 'A+', city: 'Lahore' }));   // donor fields are ignored
   assert.strictEqual(r.user.role, 'requester');
   assert.strictEqual((await r('/api/me/dashboard')).data.donor, undefined);
-  assert.strictEqual(h.db.prepare('SELECT COUNT(*) AS n FROM donors WHERE phone = ?').get(r.user.phone).n, 0);
+  assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM donors WHERE phone = ?', r.user.phone)).n, 0);
 });
 
 test('nobody can make themselves an administrator', async () => {
@@ -65,10 +65,10 @@ test('phone duplicates across accounts', async () => {
   assert.strictEqual((await register(h.donorForm({ phone: '+92 312 5550001' }))).status, 409);
   assert.strictEqual((await register(h.requesterForm({ phone: '03125550001' }))).status, 409);
   // an old donor record (made before accounts existed) is taken over, not duplicated
-  const before = h.db.prepare('SELECT COUNT(*) AS n FROM donors').get().n;
+  const before = (await h.db.get('SELECT COUNT(*) AS n FROM donors')).n;
   const sara = await h.signUp(h.donorForm({ name: 'Sara Khan', phone: '0312-7654321', blood_group: 'A+', city: 'Islamabad' }));
-  assert.strictEqual(h.db.prepare('SELECT COUNT(*) AS n FROM donors').get().n, before);
-  assert.strictEqual(h.db.prepare('SELECT user_id FROM donors WHERE phone = ?').get('0312-7654321').user_id, sara.user.id);
+  assert.strictEqual((await h.db.get('SELECT COUNT(*) AS n FROM donors')).n, before);
+  assert.strictEqual((await h.db.get('SELECT user_id FROM donors WHERE phone = ?', '0312-7654321')).user_id, sara.user.id);
 });
 
 test('password rules', async () => {
@@ -156,7 +156,7 @@ test("a requester cannot touch another requester's requests", async () => {
   for (const [url, method, body] of [[`/api/requests/${id}`, 'PUT', h.requestForm({ patient: 'Hacked Name' })],
     [`/api/requests/${id}/cancel`, 'PUT'], [`/api/requests/${id}/fulfill`, 'PUT'], [`/api/requests/${id}/reopen`, 'PUT']])
     assert.strictEqual((await bob(url, method, body)).status, 403, url);
-  assert.strictEqual(h.db.prepare('SELECT patient FROM requests WHERE id = ?').get(id).patient, 'Test Patient');
+  assert.strictEqual((await h.db.get('SELECT patient FROM requests WHERE id = ?', id)).patient, 'Test Patient');
   assert.ok(!(await bob('/api/me/dashboard')).data.requests.some((r) => r.id === id));   // not in Bob's list
 
   assert.strictEqual((await alice(`/api/requests/${id}`, 'PUT', h.requestForm({ patient: 'Edited Name' }))).status, 200);
@@ -171,7 +171,7 @@ test("a donor cannot change another donor's record", async () => {
   const b = await h.signUp(h.donorForm());
   const bId = (await b('/api/me/dashboard')).data.donor.id;
   assert.strictEqual((await a(`/api/donors/${bId}/donated`, 'PUT')).status, 403);
-  assert.strictEqual(h.db.prepare('SELECT last_donation FROM donors WHERE id = ?').get(bId).last_donation, null);
+  assert.strictEqual((await h.db.get('SELECT last_donation FROM donors WHERE id = ?', bId)).last_donation, null);
   const aDash = (await a('/api/me/dashboard')).data;
   assert.notStrictEqual(aDash.donor.id, bId);                                              // only your own profile
 });
@@ -220,7 +220,7 @@ test('donor dashboard: incoming requests, accept/decline, availability, donation
 
   // record a donation -> the server works out eligibility
   assert.strictEqual((await donor('/api/me/donations', 'POST', { date: '2999-01-01' })).status, 400);
-  const today = h.db.prepare(`SELECT date('now','localtime') AS d`).get().d;
+  const today = (await h.db.get(`SELECT date('now','localtime') AS d`)).d;
   assert.strictEqual((await donor('/api/me/donations', 'POST', { date: today })).status, 201);
   dash = (await donor('/api/me/dashboard')).data;
   assert.strictEqual(dash.donor.eligible, 0);
@@ -248,7 +248,7 @@ test('forgot password and reset link', async () => {
   assert.deepStrictEqual(known.data, unknown.data);                             // same answer either way
   assert.ok(!JSON.stringify(known.data).includes('#reset='));                  // the link is never shown to the asker
 
-  const mail = h.db.prepare('SELECT body FROM outbox WHERE to_email = ? ORDER BY id DESC').get(form.email);
+  const mail = (await h.db.get('SELECT body FROM outbox WHERE to_email = ? ORDER BY id DESC', form.email));
   const code = mail.body.match(/#reset=([a-f0-9]{64})/)[1];
   assert.match((await guest('/api/auth/reset', 'POST', { token: code, password: 'weak', confirm: 'weak' })).data.error, /at least 8/);
   assert.strictEqual((await guest('/api/auth/reset', 'POST', { token: code, password: 'Reset@1234', confirm: 'Reset@1234' })).status, 200);
@@ -305,7 +305,7 @@ test('admin: statistics, suspend, review, reports', async () => {
 
   // review, and admins cannot be changed through the API
   assert.strictEqual((await admin(`/api/admin/users/${donor.user.id}/review`, 'PUT')).status, 200);
-  const adminId = h.db.prepare(`SELECT id FROM users WHERE role = 'admin'`).get().id;
+  const adminId = (await h.db.get(`SELECT id FROM users WHERE role = 'admin'`)).id;
   assert.strictEqual((await admin(`/api/admin/users/${adminId}/status`, 'PUT', { status: 'suspended' })).status, 403);
 
   // complaints
@@ -323,7 +323,7 @@ test('a login cookie only works for the account it was made for', async () => {
   const c = await h.signUp(h.requesterForm());
   assert.strictEqual((await c('/api/auth/me')).data.user.id, c.user.id);
   // if this user id belonged to someone else (another copy of the database), the cookie must not work
-  h.db.prepare('UPDATE users SET email = ? WHERE id = ?').run(`other${c.user.id}@test.pk`, c.user.id);
+  (await h.db.run('UPDATE users SET email = ? WHERE id = ?', `other${c.user.id}@test.pk`, c.user.id));
   assert.strictEqual((await c('/api/auth/me')).data.user, null);
   assert.strictEqual((await c('/api/me/dashboard')).status, 401);
 });

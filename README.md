@@ -1,7 +1,8 @@
 # LifeLine - Blood Donor Finder
 
-Stack: HTML/CSS/JS (frontend) + Node.js & Express (backend) + SQLite (database, built into Node).
-One extra package: **bcryptjs** (password hashing, pure JavaScript).
+Stack: HTML/CSS/JS (frontend) + Node.js & Express 5 (backend) + SQLite (database).
+SQLite runs from the file blood.db on your computer, and from **Turso** (hosted SQLite, same tables and SQL) on Vercel.
+Extra packages: **bcryptjs** (password hashing) and **@libsql/client** (talks to Turso), both pure JavaScript.
 
 ## Run it
 1. Install Node.js 22.13 or newer (https://nodejs.org, LTS version)
@@ -25,17 +26,19 @@ Anyone can also sign up as a **donor** or a **requester**. Nobody can sign up as
 the admin account is created only by the server (see Deploy below).
 
 ## Deploy on Vercel
-1. On vercel.com choose **Add New → Project** and import this GitHub repository.
-2. Keep the defaults and click **Deploy**.
-3. Settings → Environment Variables (then redeploy):
-   - `ADMIN_EMAIL` and `ADMIN_PASSWORD`: create the admin account (strong password needed).
-   - `SESSION_SECRET`: any long random text, used to sign login cookies.
+Vercel does not keep files and may run several copies of the app at once, so on Vercel the data
+lives in a Turso database that every copy shares. Accounts and requests are then kept for good.
 
-Note: Vercel only allows writing to `/tmp`, so on Vercel the database is `/tmp/blood.db`.
-It starts with the demo data and **resets whenever Vercel restarts the app** (accounts made there disappear too).
-Vercel can also run more than one copy at once: the demo accounts work on every copy, but a new account
-lives only in the copy where it was made, so it may need to be created again after a restart.
-That is fine for a demo; for data that is kept forever, run it locally or use a hosted database.
+1. On vercel.com choose **Add New → Project**, import this GitHub repository and click **Deploy**.
+2. In the project: **Storage → Create Database → Turso** (free), and connect it to the project.
+   This adds `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN` to the environment variables.
+   (Or create a database on turso.tech and add those two variables yourself.)
+3. **Settings → Environment Variables**, add:
+   - `ADMIN_EMAIL` and `ADMIN_PASSWORD`: the admin account (strong password needed).
+   - `SESSION_SECRET`: any long random text, used to sign login cookies.
+4. **Deployments → ⋯ → Redeploy.** On first start the app creates the tables and the demo data by itself.
+
+Without Turso the app still runs on Vercel, but on a temporary database that resets.
 
 ## Run the tests
     npm test
@@ -109,7 +112,7 @@ A donor who registered before accounts existed can sign up with the same phone n
 - admin.js          -> admin-only routes
 - auth.js           -> password hashing, signed session cookie, requireUser / requireRole, rate limiter
 - validate.js       -> every input rule, shared by all routes
-- db.js             -> tables, upgrades of old databases, demo data and demo accounts
+- db.js             -> database connection (blood.db or Turso), tables, upgrades, demo data and accounts
 - seed.js           -> city list + demo donors and requests
 - public/index.html -> page structure
 - public/script.js  -> search, requests, all donors
@@ -143,5 +146,9 @@ Q: Why a generic login error?  A: So attackers cannot find out which emails have
 Q: How do you hide ineligible donors?  A: One SQL condition:
    `last_donation IS NULL OR last_donation <= date('now', 'localtime', '-90 days')`, plus available = 1.
 Q: Why SQLite?  A: A real SQL database in one file, no server setup; Node has it built in (node:sqlite).
+Q: Why Turso on Vercel?  A: Vercel can run several copies of the app and deletes files on restart. Turso is
+   SQLite hosted online, so every copy reads and writes the same data. The SQL is exactly the same.
+Q: Why are the database calls "await"?  A: Turso is reached over the internet, so each query takes time;
+   await lets the server handle other visitors meanwhile. Express 5 sends errors from async routes to the error handler.
 Q: How do you stop SQL injection / HTML injection?  A: `?` placeholders in SQL; esc() before showing text.
 Q: What would you add next?  A: Real email/SMS sending, a hosted database, a map.

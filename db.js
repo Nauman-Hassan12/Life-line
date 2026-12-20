@@ -1,17 +1,83 @@
 // ===== DATABASE: tables, safe upgrades, demo data and shared queries =====
-const { DatabaseSync } = require('node:sqlite');
+// Two places the same SQLite database can live:
+//   - on your computer: the file blood.db (node:sqlite, built into Node)
+//   - online (Vercel):  a Turso database (hosted SQLite), when TURSO_DATABASE_URL is set.
+//     Every copy of the app on Vercel then shares the same data, so accounts are never lost.
+// Both are used through the same four async functions: db.get, db.all, db.run, db.exec.
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { seed, DONORS } = require('./seed');
+const { seedStatements, DONORS } = require('./seed');
 
-// On Vercel only /tmp can be written to, so the database lives there (it resets when Vercel restarts the app).
+const TURSO_URL = process.env.TURSO_DATABASE_URL;
 const DB_FILE = process.env.DB_FILE || (process.env.VERCEL ? '/tmp/blood.db' : path.join(__dirname, 'blood.db'));
-const db = new DatabaseSync(DB_FILE);
-db.exec('PRAGMA foreign_keys = ON');
+if (process.env.VERCEL && !TURSO_URL) {
+  console.warn('No TURSO_DATABASE_URL set: using a temporary database, accounts will not be kept.');
+}
 
-// ---------- 1. Original tables (unchanged, so old databases keep working) ----------
-db.exec(`
+// ---------- the same small API for both databases ----------
+function localApi(file) {
+  const { DatabaseSync } = require('node:sqlite');
+  const sqlite = new DatabaseSync(file);
+  sqlite.exec('PRAGMA foreign_keys = ON');
+  return {
+    get: async (sql, ...args) => sqlite.prepare(sql).get(...args),
+    all: async (sql, ...args) => sqlite.prepare(sql).all(...args),
+    run: async (sql, ...args) => {
+      const r = sqlite.prepare(sql).run(...args);
+      return { lastInsertRowid: Number(r.lastInsertRowid), changes: Number(r.changes) };
+    },
+    exec: async (sql) => { sqlite.exec(sql); },
+    many: async (list) => { for (const [sql, args] of list) sqlite.prepare(sql).run(...args); },
+  };
+}
+
+// conn = the Turso client, or an open transaction (both have execute and batch)
+function tursoApi(conn) {
+  const rowsOf = (rs) => rs.rows.map((row) => Object.fromEntries(rs.columns.map((col, i) => [col, row[i]])));
+  const execute = (sql, args) => conn.execute({ sql, args });
+  return {
+    get: async (sql, ...args) => rowsOf(await execute(sql, args))[0],
+    all: async (sql, ...args) => rowsOf(await execute(sql, args)),
+    run: async (sql, ...args) => {
+      const r = await execute(sql, args);
+      return { lastInsertRowid: Number(r.lastInsertRowid ?? 0), changes: r.rowsAffected };
+    },
+    exec: async (sql) => { await conn.executeMultiple(sql); },
+    many: async (list) => { await conn.batch(list.map(([sql, args]) => ({ sql, args }))); },
+  };
+}
+
+let turso = null;
+if (TURSO_URL) {
+  const { createClient } = require('@libsql/client/web');      // pure JavaScript, talks to Turso over HTTPS
+  turso = createClient({ url: TURSO_URL, authToken: process.env.TURSO_AUTH_TOKEN });
+}
+const db = turso ? tursoApi(turso) : localApi(DB_FILE);
+
+// Run several statements as one: all succeed or none do.
+// work(q) gets its own q (same functions as db) to use inside the transaction.
+async function transaction(work) {
+  if (turso) {
+    const tx = await turso.transaction('write');
+    try {
+      const result = await work(tursoApi(tx));
+      await tx.commit();
+      return result;
+    } catch (e) {
+      await tx.rollback().catch(() => {});
+      throw e;
+    } finally {
+      tx.close();
+    }
+  }
+  // The local database answers instantly, so no other request can run in the middle of this
+  await db.exec('BEGIN');
+  try { const result = await work(db); await db.exec('COMMIT'); return result; } catch (e) { await db.exec('ROLLBACK'); throw e; }
+}
+
+// ---------- tables ----------
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS donors (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     name          TEXT NOT NULL,
@@ -32,10 +98,6 @@ db.exec(`
     fulfilled   INTEGER DEFAULT 0,            -- 0 = still needed, 1 = done
     created_at  TEXT DEFAULT CURRENT_TIMESTAMP
   );
-`);
-
-// ---------- 2. Account tables ----------
-db.exec(`
   CREATE TABLE IF NOT EXISTS users (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,      -- the unique account ID
     name           TEXT NOT NULL CHECK (length(name) BETWEEN 3 AND 60),
@@ -91,31 +153,22 @@ db.exec(`
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-`);
+`;
 
-// ---------- 3. Upgrade older databases (adding a column that exists just throws, so it is ignored) ----------
-const addColumn = (sql) => { try { db.exec(sql); } catch (e) { /* already there */ } };
-addColumn('ALTER TABLE requests ADD COLUMN fulfilled_at TEXT');
-addColumn('ALTER TABLE donors ADD COLUMN user_id INTEGER REFERENCES users(id)');
-addColumn('ALTER TABLE donors ADD COLUMN available INTEGER NOT NULL DEFAULT 1');   // donor can pause
-addColumn('ALTER TABLE requests ADD COLUMN user_id INTEGER REFERENCES users(id)');
-addColumn('ALTER TABLE requests ADD COLUMN cancelled INTEGER NOT NULL DEFAULT 0');
-db.exec('CREATE UNIQUE INDEX IF NOT EXISTS donors_user ON donors(user_id)');        // one donor profile per account
-try { db.exec('CREATE UNIQUE INDEX IF NOT EXISTS donors_phone ON donors(phone)'); } catch (e) {
-  console.warn('Note: some donors share a phone number, so the unique phone index was skipped.');
-}
+// Columns added after the first version: older databases get them added once
+const NEW_COLUMNS = {
+  requests: { fulfilled_at: 'TEXT', user_id: 'INTEGER REFERENCES users(id)', cancelled: 'INTEGER NOT NULL DEFAULT 0' },
+  donors: { user_id: 'INTEGER REFERENCES users(id)', available: 'INTEGER NOT NULL DEFAULT 1' },   // available: donor can pause
+};
 
-// ---------- 4. Demo data on an empty database ----------
-if (db.prepare('SELECT COUNT(*) AS n FROM donors').get().n === 0) seed(db);
-
-// Keep the donation history: every existing last_donation becomes a donation record (never twice)
-db.exec(`INSERT OR IGNORE INTO donations (donor_id, date)
-         SELECT id, last_donation FROM donors WHERE last_donation IS NOT NULL AND last_donation != ''`);
-
-// ---------- 5. Shared helpers ----------
+// ---------- shared helpers ----------
 const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const randomCode = () => crypto.randomBytes(32).toString('hex');
-const today = () => db.prepare(`SELECT date('now', 'localtime') AS d`).get().d;
+// Today's date as YYYY-MM-DD (local date, not UTC)
+const today = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
 
 // Eligible = never donated OR last donation was 90+ days ago (local date, not UTC)
 const ELIGIBLE = `(last_donation IS NULL OR last_donation = '' OR last_donation <= date('now', 'localtime', '-90 days'))`;
@@ -124,61 +177,116 @@ const SEARCHABLE = `(${ELIGIBLE} AND available = 1 AND
   (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE status = 'suspended')))`;
 
 // Add a donation and move last_donation to the newest date. Only the server decides eligibility.
-function recordDonation(donorId, date) {
-  db.prepare('INSERT OR IGNORE INTO donations (donor_id, date) VALUES (?, ?)').run(donorId, date);
-  db.prepare(`UPDATE donors SET last_donation = (SELECT MAX(date) FROM donations WHERE donor_id = ?) WHERE id = ?`)
-    .run(donorId, donorId);
+// q = db, or the q of a transaction
+async function recordDonation(donorId, date, q = db) {
+  await q.run('INSERT OR IGNORE INTO donations (donor_id, date) VALUES (?, ?)', donorId, date);
+  await q.run('UPDATE donors SET last_donation = (SELECT MAX(date) FROM donations WHERE donor_id = ?) WHERE id = ?', donorId, donorId);
 }
 
-function notify(userId, message) {
-  if (userId) db.prepare('INSERT INTO notifications (user_id, message) VALUES (?, ?)').run(userId, message);
+async function notify(userId, message, q = db) {
+  if (userId) await q.run('INSERT INTO notifications (user_id, message) VALUES (?, ?)', userId, message);
 }
 
 // There is no mail server in this project, so "sent" emails are stored in the outbox table
 // (admins can read them) and printed in the server log.
-function sendEmail(to, subject, body) {
-  db.prepare('INSERT INTO outbox (to_email, subject, body) VALUES (?, ?, ?)').run(to, subject, body);
+async function sendEmail(to, subject, body) {
+  await db.run('INSERT INTO outbox (to_email, subject, body) VALUES (?, ?, ?)', to, subject, body);
   if (!process.env.QUIET_EMAIL) console.log(`[email to ${to}] ${subject}\n${body}\n`);
 }
 
-// Run several statements as one: all succeed or none do
-function transaction(work) {
-  db.exec('BEGIN');
-  try { const result = work(); db.exec('COMMIT'); return result; } catch (e) { db.exec('ROLLBACK'); throw e; }
-}
-
-// ---------- 6. Demo accounts (only on a brand new database) and the admin account ----------
+// ---------- start-up: tables, upgrades, demo data, accounts ----------
 const DEMO_PASSWORD = 'Demo@1234';
-function createUser({ name, email, phone, password, role, verified = 1 }) {
-  return Number(db.prepare(`INSERT INTO users (name, email, phone, password_hash, role, email_verified)
-    VALUES (?, ?, ?, ?, ?, ?)`).run(name, email, phone, bcrypt.hashSync(password, 10), role, verified).lastInsertRowid);
-}
+const createUser = async (q, { name, email, phone, password, role }) => (await q.run(
+  `INSERT INTO users (name, email, phone, password_hash, role, email_verified) VALUES (?, ?, ?, ?, ?, 1)`,
+  name, email, phone, bcrypt.hashSync(password, 10), role)).lastInsertRowid;
 
-if (db.prepare('SELECT COUNT(*) AS n FROM users').get().n === 0) {
-  // Demo donor: takes over the existing "Ahmed Raza" donor record (no duplicate donor is created)
-  const ahmed = DONORS[0];
-  const donorUser = createUser({ name: ahmed[0], email: 'ahmed@lifeline.test', phone: ahmed[3], password: DEMO_PASSWORD, role: 'donor' });
-  db.prepare('UPDATE donors SET user_id = ? WHERE phone = ? AND user_id IS NULL').run(donorUser, ahmed[3]);
+let sessionSecret = '';
 
-  // Demo requester: owns the existing PIMS Hospital request
-  const reqUser = createUser({ name: 'Farooq Ahmed', email: 'requester@lifeline.test', phone: '0300-5551234', password: DEMO_PASSWORD, role: 'requester' });
-  db.prepare(`UPDATE requests SET user_id = ? WHERE phone = '0300-5551234' AND user_id IS NULL`).run(reqUser);
-
-  // Local demo admin. On a public server (Vercel) set ADMIN_EMAIL and ADMIN_PASSWORD instead.
-  if (!process.env.VERCEL && !process.env.ADMIN_EMAIL) {
-    createUser({ name: 'LifeLine Admin', email: 'admin@lifeline.test', phone: null, password: 'Admin@12345', role: 'admin' });
+async function setUp() {
+  await db.exec(SCHEMA);
+  for (const [table, columns] of Object.entries(NEW_COLUMNS)) {
+    const have = (await db.all(`PRAGMA table_info(${table})`)).map((c) => c.name);
+    for (const [name, type] of Object.entries(columns)) {
+      if (have.includes(name)) continue;
+      try { await db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${type}`); } catch (e) {
+        if (!/duplicate column/i.test(e.message)) throw e;        // another copy of the app just added it
+      }
+    }
   }
+  await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS donors_user ON donors(user_id)');   // one donor profile per account
+  try { await db.exec('CREATE UNIQUE INDEX IF NOT EXISTS donors_phone ON donors(phone)'); } catch (e) {
+    console.warn('Note: some donors share a phone number, so the unique phone index was skipped.');
+  }
+
+  // In one transaction, so two copies of the app starting together never add the demo data twice
+  await transaction(async (q) => {
+    if ((await q.get('SELECT COUNT(*) AS n FROM donors')).n === 0) await q.many(seedStatements());
+
+    // Keep the donation history: every existing last_donation becomes a donation record (never twice)
+    await q.run(`INSERT OR IGNORE INTO donations (donor_id, date)
+                 SELECT id, last_donation FROM donors WHERE last_donation IS NOT NULL AND last_donation != ''`);
+
+    if ((await q.get('SELECT COUNT(*) AS n FROM users')).n === 0) {
+      // Demo donor: takes over the existing "Ahmed Raza" donor record (no duplicate donor is created)
+      const ahmed = DONORS[0];
+      const donorUser = await createUser(q, { name: ahmed[0], email: 'ahmed@lifeline.test', phone: ahmed[3], password: DEMO_PASSWORD, role: 'donor' });
+      await q.run('UPDATE donors SET user_id = ? WHERE phone = ? AND user_id IS NULL', donorUser, ahmed[3]);
+      // Demo requester: owns the existing PIMS Hospital request
+      const reqUser = await createUser(q, { name: 'Farooq Ahmed', email: 'requester@lifeline.test', phone: '0300-5551234', password: DEMO_PASSWORD, role: 'requester' });
+      await q.run(`UPDATE requests SET user_id = ? WHERE phone = '0300-5551234' AND user_id IS NULL`, reqUser);
+      // Local demo admin. On a public server (Vercel) set ADMIN_EMAIL and ADMIN_PASSWORD instead.
+      if (!process.env.VERCEL && !process.env.ADMIN_EMAIL) {
+        await createUser(q, { name: 'LifeLine Admin', email: 'admin@lifeline.test', phone: null, password: 'Admin@12345', role: 'admin' });
+      }
+    }
+
+    // Admin from environment variables: the only way to get admin rights on a deployed site
+    if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+      const adminEmail = process.env.ADMIN_EMAIL.trim().toLowerCase();
+      const existing = await q.get('SELECT id FROM users WHERE email = ?', adminEmail);
+      if (existing) await q.run(`UPDATE users SET role = 'admin', status = 'active' WHERE id = ?`, existing.id);
+      else await createUser(q, { name: 'LifeLine Admin', email: adminEmail, phone: null, password: process.env.ADMIN_PASSWORD, role: 'admin' });
+    }
+
+    // Secret for signing login cookies: SESSION_SECRET if set, else made once and kept in the database
+    // (with Turso every copy of the app reads the same one)
+    if (process.env.SESSION_SECRET) sessionSecret = process.env.SESSION_SECRET;
+    else if (process.env.VERCEL && !turso) {
+      // temporary database on Vercel: each copy has its own, so all copies use this shared value instead
+      const parts = ['lifeline', process.env.ADMIN_PASSWORD, process.env.VERCEL_PROJECT_ID, process.env.VERCEL_GIT_REPO_ID];
+      sessionSecret = sha256(parts.join('|'));
+    } else {
+      await q.run('INSERT OR IGNORE INTO settings (key, value) VALUES (?, ?)', 'session_secret', randomCode());
+      sessionSecret = (await q.get(`SELECT value FROM settings WHERE key = 'session_secret'`)).value;
+    }
+  });
 }
 
-// Admin from environment variables: the only way to get admin rights on a deployed site
-if (process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
-  const adminEmail = process.env.ADMIN_EMAIL.trim().toLowerCase();
-  const existing = db.prepare('SELECT id FROM users WHERE email = ?').get(adminEmail);
-  if (existing) db.prepare(`UPDATE users SET role = 'admin', status = 'active' WHERE id = ?`).run(existing.id);
-  else createUser({ name: 'LifeLine Admin', email: adminEmail, phone: null, password: process.env.ADMIN_PASSWORD, role: 'admin' });
+// Every request waits for ready() before it runs (see server.js).
+// If start-up fails (for example two copies of the app starting at the same moment), it is tried again,
+// so one bad moment never leaves the app broken.
+const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
+let starting = null;
+function ready() {
+  if (!starting) {
+    starting = (async () => {
+      for (let attempt = 1; ; attempt++) {
+        try { return await setUp(); } catch (e) {
+          if (attempt === 4) throw e;
+          await sleep(300 * attempt);
+        }
+      }
+    })().catch((e) => {
+      console.error('Database start-up failed:', e.message);
+      starting = null;                                            // the next request tries again
+      throw e;
+    });
+  }
+  return starting;
 }
+ready().catch(() => {});                                          // start straight away
 
 module.exports = {
-  db, DB_FILE, ELIGIBLE, SEARCHABLE, DEMO_PASSWORD,
+  db, DB_FILE, ready, ELIGIBLE, SEARCHABLE, DEMO_PASSWORD, getSessionSecret: () => sessionSecret,
   today, sha256, randomCode, recordDonation, notify, sendEmail, transaction,
 };

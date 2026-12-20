@@ -77,19 +77,21 @@ const REQUESTS = [
   ['Hafsa Noor', 'O-', 'Quetta', 'Civil Hospital Quetta', '0346-6543210', '2 bags this evening', 0],
 ];
 
-function seed(db) {
-  const addDonor = db.prepare(`INSERT INTO donors (name, blood_group, city, phone, last_donation)
-    VALUES (?, ?, ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE date('now', 'localtime', ?) END)`);
+// The demo data as a list of [sql, values] statements (db.js runs them all in one go)
+function seedStatements() {
+  const list = [];
   for (const [name, group, city, phone, ago] of DONORS) {
     const shift = ago === null ? null : `-${ago} days`;
-    addDonor.run(name, group, city, phone, shift, shift);
+    list.push([`INSERT INTO donors (name, blood_group, city, phone, last_donation)
+      VALUES (?, ?, ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE date('now', 'localtime', ?) END)`,
+      [name, group, city, phone, shift, shift]]);
   }
-
-  const addRequest = db.prepare(`INSERT INTO requests (patient, blood_group, city, hospital, phone, note, fulfilled, fulfilled_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END)`);
   for (const [patient, group, city, hospital, phone, note, done] of REQUESTS) {
-    addRequest.run(patient, group, city, hospital, phone, note, done, done);
+    list.push([`INSERT INTO requests (patient, blood_group, city, hospital, phone, note, fulfilled, fulfilled_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END)`,
+      [patient, group, city, hospital, phone, note, done, done]]);
   }
+  return list;
 }
 
-module.exports = { CITIES, DONORS, REQUESTS, seed };
+module.exports = { CITIES, DONORS, REQUESTS, seedStatements };

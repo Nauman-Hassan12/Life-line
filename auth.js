@@ -6,28 +6,13 @@
 
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { db } = require('./db');
+const { db, getSessionSecret } = require('./db');
 
 const COOKIE = 'll_session';
 const WEEK = 7 * 24 * 60 * 60;
 
-// Secret for signing: from the SESSION_SECRET setting, else made once and kept in the database
-function getSecret() {
-  if (process.env.SESSION_SECRET) return process.env.SESSION_SECRET;
-  // On Vercel every running copy of the app has its own /tmp database, so a random secret would be
-  // different in each copy and logins would randomly stop working. All copies share this one instead.
-  if (process.env.VERCEL) {
-    const parts = ['lifeline', process.env.ADMIN_PASSWORD, process.env.VERCEL_PROJECT_ID, process.env.VERCEL_GIT_REPO_ID];
-    return crypto.createHash('sha256').update(parts.join('|')).digest('hex');
-  }
-  const row = db.prepare(`SELECT value FROM settings WHERE key = 'session_secret'`).get();
-  if (row) return row.value;
-  const secret = crypto.randomBytes(32).toString('hex');
-  db.prepare(`INSERT INTO settings (key, value) VALUES ('session_secret', ?)`).run(secret);
-  return secret;
-}
-const SECRET = getSecret();
-const sign = (data) => crypto.createHmac('sha256', SECRET).update(data).digest('base64url');
+// the secret comes from SESSION_SECRET or the settings table (see db.js)
+const sign = (data) => crypto.createHmac('sha256', getSessionSecret()).update(data).digest('base64url');
 // Short fingerprint of the email: the cookie only works for the account it was made for, even if
 // another copy of the database gave the same user id to someone else
 const emailCheck = (email) => crypto.createHash('sha256').update(String(email)).digest('base64url').slice(0, 10);
@@ -63,11 +48,11 @@ function readToken(req) {
 
 // Runs on every API call: sets req.user from the cookie (or null). Role and id always come from the
 // database, never from what the browser sends.
-function loadUser(req, res, next) {
+async function loadUser(req, res, next) {
   req.user = null;
   const token = readToken(req);
   if (token) {
-    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(token.uid);
+    const user = await db.get('SELECT * FROM users WHERE id = ?', token.uid);
     // a changed password, suspension or logout-everywhere bumps token_version, so old cookies stop working
     if (user && user.token_version === token.version && user.status === 'active' &&
         emailCheck(user.email) === token.check) req.user = user;
