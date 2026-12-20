@@ -1,6 +1,7 @@
 # LifeLine - Blood Donor Finder
 
-Stack: HTML/CSS/JS (frontend) + Node.js & Express (backend) + SQLite (database, built into Node)
+Stack: HTML/CSS/JS (frontend) + Node.js & Express (backend) + SQLite (database, built into Node).
+One extra package: **bcryptjs** (password hashing, pure JavaScript).
 
 ## Run it
 1. Install Node.js 22.13 or newer (https://nodejs.org, LTS version)
@@ -13,88 +14,124 @@ The database file (blood.db) is created automatically on first run, with demo da
 To reset all data, stop the server and delete blood.db.
 Port 3000 busy? Run with another port: `set PORT=3001 && npm start` (Windows) or `PORT=3001 npm start`.
 
+## Demo accounts
+| Role | Email | Password |
+|---|---|---|
+| Donor (Ahmed Raza, Islamabad) | ahmed@lifeline.test | Demo@1234 |
+| Requester (owns the PIMS request) | requester@lifeline.test | Demo@1234 |
+| Admin (local only) | admin@lifeline.test | Admin@12345 |
+
+Anyone can also sign up as a **donor** or a **requester**. Nobody can sign up as admin:
+the admin account is created only by the server (see Deploy below).
+
 ## Deploy on Vercel
 1. On vercel.com choose **Add New → Project** and import this GitHub repository.
-2. Keep the defaults (Vercel detects Express from server.js and serves the `public/` folder) and click **Deploy**.
+2. Keep the defaults and click **Deploy**.
+3. Settings → Environment Variables (then redeploy):
+   - `ADMIN_EMAIL` and `ADMIN_PASSWORD`: create the admin account (strong password needed).
+   - `SESSION_SECRET`: any long random text, used to sign login cookies.
 
-Note: Vercel only allows writing to `/tmp`, so on Vercel the database is stored at `/tmp/blood.db`.
-It starts with the demo data and resets whenever Vercel restarts the app, which is fine for a demo.
-For data that is kept forever, run it locally or use a hosted database.
+Note: Vercel only allows writing to `/tmp`, so on Vercel the database is `/tmp/blood.db`.
+It starts with the demo data and **resets whenever Vercel restarts the app** (accounts made there disappear too).
+That is fine for a demo; for data that is kept forever, run it locally or use a hosted database.
 
 ## Run the tests
     npm test
-10 API tests check searching, registering, the 90-day rule, compatible groups, requests,
-phone/name/city checks and bad input. They use a temporary database, so blood.db is never touched.
-
-## Demo data (for testing)
-42 donors, 3-4 in each of 12 cities (Abbottabad, Faisalabad, Gujranwala, Hyderabad, Islamabad,
-Karachi, Lahore, Multan, Peshawar, Quetta, Rawalpindi, Sialkot), all blood groups, and 8 requests.
-Some donors gave blood recently, so they are hidden from search: try "All donors" to see them.
-The demo data is in seed.js and is added only when the database is empty.
-After changing seed.js, delete blood.db and restart to load it.
-
-## Input checks
-| Field | Rule |
-|---|---|
-| Phone | Pakistani mobile: 11 digits starting with 03 (0300-1234567, 03001234567, 0300 1234567) or +92 300 1234567. Network code must be 030x-034x or 0355. Saved as 0300-1234567. |
-| Name / patient | 3-60 letters, spaces, dots, hyphens (no numbers) |
-| City | must be chosen from the list |
-| Blood group | must be one of the 8 groups |
-| Hospital | 3-80 characters |
-| Last donation | a real date, not in the future, not before 1950 |
-| Duplicate | one donor per phone number (0300 1234567 and +92 300 1234567 count as the same) |
-
-Wrong values are stopped in the browser first, and the server checks everything again with a clear message.
+31 automated tests (node:test, temporary database, blood.db is never touched):
+- test/api.test.js: search, the 90-day rule, compatible groups, requests (post, edit, cancel, fulfil), input checks.
+- test/auth.test.js: sign up, password hashing, login errors, rate limiting, cookies, roles,
+  ownership, forged sessions, password change/reset, email verification, admin tools.
 
 ## Features
-- **Find blood**: pick a blood group and city; donors who gave blood in the last 90 days are hidden.
-  "Also show compatible groups" adds safe donor groups (e.g. O- for anyone). Results update as soon as you pick a group.
-- **Call or WhatsApp** a donor in one tap (WhatsApp opens with a ready-made message).
-- **Who can give to whom** chart under the results.
-- **Urgent requests board**: post a request, see how many available donors in that city can help,
-  jump to matching donors, share the request (phone share sheet, or copied for WhatsApp),
-  mark it fulfilled or reopen it.
-- **Become a donor**: shows when you can donate again as soon as you pick your last donation date.
-  One profile per phone number.
-- **All donors**: everyone with their status, filter by name, city or blood group.
-- City dropdowns everywhere (no spelling mistakes), friendly error messages, works on phones.
+**Everyone (no login)**
+- Find blood by group and city; donors who gave blood in the last 90 days, paused donors and suspended accounts are hidden.
+- "Also show compatible groups", Call / WhatsApp buttons, a "who can give to whom" chart.
+- Urgent requests board and the All donors list.
+
+**Donor account**
+- Dashboard: eligibility (next date you can donate), availability on/off, record a donation, donation history.
+- Requests that match your group in your city: accept or decline (only if you are eligible and compatible).
+- Notifications when a matching request is posted.
+
+**Requester account**
+- Post, edit, cancel and mark requests fulfilled (only your own).
+- See which donors accepted, with their phone numbers, and get notified when someone accepts.
+
+**Admin account**
+- Totals, all users (suspend / reactivate, mark reviewed), all requests, reports from users, and the email outbox.
+
+**Account tools**: edit profile, change password (logs out other devices), forgot / reset password,
+email verification, report a fake donor or request.
+
+## Validation (browser first, then checked again on the server)
+| Field | Rule |
+|---|---|
+| Name | 3-60 letters, single spaces, hyphen or apostrophe between words; no numbers or symbols |
+| Phone | Pakistani mobile, 11 digits starting with 03 or +92 3..; network code 0300-0349 or 0355; saved as 0300-1234567; unique |
+| Email | valid format, saved in lowercase, unique |
+| Password | 8-64 characters with upper case, lower case, number and symbol; confirm must match |
+| Blood group / city | must be from the list |
+| Dates | real date, not in the future, not before 1950 |
+| Hospital / note | 3-80 characters / up to 160, no `<` `>` |
+| IDs | positive whole numbers only |
+
+The server never trusts the role, user id or owner sent by the browser: it reads them from the signed session.
+
+## Security in short
+- Passwords are hashed with **bcrypt** (never stored or sent back as text).
+- Login sets an **HttpOnly, SameSite** cookie signed with HMAC-SHA256 (`user id . version . expiry . signature`).
+  Changing or resetting the password bumps the version, which logs out every old session.
+- Login errors are generic ("Email or password is incorrect.") and login / sign up / reset are **rate limited**.
+- Every protected route checks login (401), role (403) and ownership (403/404).
+- Write requests must be JSON (stops cross-site form posts), SQL uses `?` placeholders, HTML is escaped with esc().
+- Email demo mode: there is no mail server, so emails (verify / reset links) are saved in the `outbox` table
+  and printed in the terminal. After sign up the page shows the verify link directly.
+
+## Database tables
+users, donors, requests, donations, responses (donor accept/decline), notifications, reports, outbox, settings.
+Constraints: unique email, unique phone, unique (donor, date) donation, unique (request, donor) response,
+CHECK rules on roles, statuses and blood groups, foreign keys on.
+Old databases are upgraded automatically (new columns added, old last-donation dates copied into donations, no duplicates).
+A donor who registered before accounts existed can sign up with the same phone number and keeps their profile.
 
 ## Folder structure
-- server.js         -> backend: database tables + API routes + input checks
+- server.js         -> app setup, public routes (donors, requests, stats), error handler
+- account.js        -> sign up / login / logout / password / verification + dashboard routes
+- admin.js          -> admin-only routes
+- auth.js           -> password hashing, signed session cookie, requireUser / requireRole, rate limiter
+- validate.js       -> every input rule, shared by all routes
+- db.js             -> tables, upgrades of old databases, demo data and demo accounts
 - seed.js           -> city list + demo donors and requests
-- public/index.html -> page structure (4 tabs: Find, Requests, All donors, Register)
+- public/index.html -> page structure
+- public/script.js  -> search, requests, all donors
+- public/account.js -> sign up, login, dashboards
 - public/style.css  -> design
-- public/script.js  -> frontend logic (talks to the API with fetch)
-- test/api.test.js  -> automated API tests (node:test, no extra packages)
-- blood.db          -> database (auto-created)
+- test/             -> automated tests
 
-## API
-| Method | URL | What it does |
+## API (main routes)
+| Method | URL | Who |
 |---|---|---|
-| GET | /api/donors?group=&city=&compatible=1 | eligible donors for a search |
-| GET | /api/donors/all | every donor with eligible / next date |
-| POST | /api/donors | register a donor |
-| PUT | /api/donors/:id/donated | set last donation to today |
-| GET | /api/requests?status=open\|fulfilled | request board (open ones include `helpers`) |
-| POST | /api/requests | post a request |
-| PUT | /api/requests/:id/fulfill, /reopen | change request status |
-| GET | /api/stats, /api/cities | numbers on the home page, the city list for dropdowns |
-
-## How it works (30 seconds)
-Browser (script.js) --fetch--> Express routes (server.js) --SQL--> SQLite (blood.db)
-
-The 90-day rule is one SQL condition in server.js:
-    last_donation IS NULL OR last_donation <= date('now', 'localtime', '-90 days')
+| GET | /api/donors?group=&city=&compatible=1, /api/donors/all | everyone |
+| GET | /api/requests?status=open\|fulfilled, /api/stats, /api/cities | everyone |
+| POST | /api/auth/register, /login, /logout, /forgot, /reset, /verify | everyone |
+| GET | /api/auth/me, /api/me/dashboard | logged in |
+| PUT | /api/me/profile, /api/me/availability; POST /api/auth/password | logged in |
+| POST | /api/me/donations, /api/requests/:id/respond | donor |
+| POST | /api/requests | requester |
+| PUT | /api/requests/:id, /cancel, /fulfill, /reopen | owner or admin |
+| POST | /api/reports | logged in |
+| GET/PUT | /api/admin/overview, /users/:id/status, /users/:id/review, /reports/:id | admin |
 
 ## Likely viva questions
-Q: Why SQLite?  A: A real SQL database stored in one file, no server setup. Node has it built in (node:sqlite).
-Q: How do you hide ineligible donors?  A: The SQL WHERE condition above filters them out in every search.
-Q: What is an API?  A: The URLs (like /api/donors) the frontend calls to read or save data.
-Q: What does Express do?  A: Handles requests: each app.get / app.post is a route.
-Q: How do you stop users injecting HTML?  A: esc() in script.js escapes text, and SQL uses ? placeholders (no SQL injection).
-Q: What happens with bad input?  A: The server checks every field (type, length, phone, real date, not in the future)
-   and answers with a clear JSON error; broken JSON or unknown URLs never crash it.
-Q: How is "N donors can help" worked out?  A: For each open request the server counts eligible donors in that city
-   whose group is in the compatibility table for the patient's group.
-Q: What is the difference between GET, POST and PUT?  A: GET reads data, POST creates, PUT updates.
-Q: What would you add next?  A: Login for donors, SMS alerts, a map, deleting your own profile.
+Q: Why hash passwords?  A: If the database leaks, nobody can read the passwords. bcrypt is slow and salted on purpose.
+Q: How does the server know who is logged in?  A: The signed cookie holds the user id; the signature (HMAC with a
+   secret key) means it cannot be edited. HttpOnly means JavaScript cannot read it.
+Q: How do you stop someone making themselves admin?  A: Sign up only accepts donor or requester; admin comes only
+   from the server's settings (ADMIN_EMAIL). The role is always read from the database, never from the browser.
+Q: Difference between 401 and 403?  A: 401 = not logged in; 403 = logged in but not allowed.
+Q: Why a generic login error?  A: So attackers cannot find out which emails have accounts.
+Q: How do you hide ineligible donors?  A: One SQL condition:
+   `last_donation IS NULL OR last_donation <= date('now', 'localtime', '-90 days')`, plus available = 1.
+Q: Why SQLite?  A: A real SQL database in one file, no server setup; Node has it built in (node:sqlite).
+Q: How do you stop SQL injection / HTML injection?  A: `?` placeholders in SQL; esc() before showing text.
+Q: What would you add next?  A: Real email/SMS sending, a hosted database, a map.

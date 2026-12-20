@@ -5,9 +5,10 @@
   "main": "server.js",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/api.test.js"
+    "test": "node --disable-warning=ExperimentalWarning --test test/api.test.js test/auth.test.js"
   },
   "dependencies": {
+    "bcryptjs": "^2.4.3",
     "express": "^4.21.0"
   },
   "engines": {

@@ -1,0 +1,144 @@
+// ===== INPUT RULES (used by every API route) =====
+// Each check returns the cleaned value or throws an Invalid error.
+// The server never trusts the browser: every value is checked here again.
+
+const { CITIES } = require('./seed');
+
+class Invalid extends Error {
+  constructor(message, status = 400) { super(message); this.status = status; }
+}
+const fail = (message, status) => { throw new Invalid(message, status); };
+
+const GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
+
+// Who can give blood to whom (patient group -> donor groups that can give to them)
+const COMPAT = {
+  'A+': ['A+', 'A-', 'O+', 'O-'], 'A-': ['A-', 'O-'],
+  'B+': ['B+', 'B-', 'O+', 'O-'], 'B-': ['B-', 'O-'],
+  'AB+': GROUPS, 'AB-': ['A-', 'B-', 'AB-', 'O-'],
+  'O+': ['O+', 'O-'], 'O-': ['O-'],
+};
+
+// Supported Pakistani mobile network prefixes (kept as an explicit list on purpose)
+const MOBILE_PREFIXES = [
+  '0300', '0301', '0302', '0303', '0304', '0305', '0306', '0307', '0308', '0309', // Jazz
+  '0310', '0311', '0312', '0313', '0314', '0315', '0316', '0317', '0318', '0319', // Zong
+  '0320', '0321', '0322', '0323', '0324', '0325', '0326', '0327', '0328', '0329', // Jazz (ex-Warid)
+  '0330', '0331', '0332', '0333', '0334', '0335', '0336', '0337', '0338', '0339', // Ufone
+  '0340', '0341', '0342', '0343', '0344', '0345', '0346', '0347', '0348', '0349', // Telenor
+  '0355',                                                                         // SCO (AJK & GB)
+];
+
+// Trim, and squeeze repeated spaces into one
+const clean = (v) => (typeof v === 'string' ? v.trim().replace(/\s+/g, ' ') : '');
+
+function name(v, label = 'Name') {
+  const s = clean(v);
+  if (!s) fail(`${label} is required.`);
+  if (s.length < 3 || s.length > 60) fail(`${label} must be 3-60 characters.`);
+  // letters, with single spaces, hyphens or apostrophes between them (no numbers, HTML or symbols)
+  if (!/^[A-Za-z]+(?:[ '-][A-Za-z]+)*$/.test(s)) fail(`${label} can only contain letters, spaces, hyphens and apostrophes (no numbers).`);
+  return s;
+}
+
+// Patients may be written like "Mr. Farooq (surgery)", so dots and brackets are allowed too
+function patient(v) {
+  const s = clean(v);
+  if (s.length < 3 || s.length > 60) fail('Patient name must be 3-60 characters.');
+  if (!/^[A-Za-z][A-Za-z .'()-]*$/.test(s)) fail('Patient name can only contain letters, spaces, dots, brackets, hyphens and apostrophes.');
+  return s;
+}
+
+function hospital(v) {
+  const s = clean(v);
+  if (s.length < 3 || s.length > 80) fail('Hospital name must be 3-80 characters.');
+  if (!/^[A-Za-z0-9][A-Za-z0-9 .,'()-]*$/.test(s)) fail('Hospital name can only contain letters, numbers, spaces and . , \' ( ) -');
+  return s;
+}
+
+function note(v) {
+  if (v === undefined || v === null || v === '') return '';
+  if (typeof v !== 'string') fail('Note must be text.');
+  const s = clean(v);
+  if (s.length > 160) fail('Note can be at most 160 characters.');
+  if (/[<>]/.test(s)) fail('Note cannot contain < or >.');
+  return s;
+}
+
+// Pakistani mobile: 03001234567, 0300-1234567, 0300 1234567, +923001234567, +92 300 1234567, 0092...
+// Always saved as 0300-1234567
+function phone(v) {
+  if (typeof v !== 'string' || !v.trim()) fail('Please enter a phone number.');
+  const raw = v.trim();
+  if (raw.length > 20) fail('Phone number is too long.');
+  if (!/^\+?[\d\s-]+$/.test(raw)) fail('Phone number can only have digits, spaces, - and a leading +.');
+  let d = raw.replace(/\D/g, '');
+  if (raw.startsWith('+') || d.startsWith('0092')) {
+    d = d.replace(/^(00)?92/, '');
+    if (d.length !== 10) fail('With +92 the number needs 10 more digits, like +92 300 1234567.');
+    d = '0' + d;
+  }
+  if (!d.startsWith('03')) fail('Mobile numbers in Pakistan start with 03, like 0300-1234567 (landlines are not accepted).');
+  if (d.length !== 11) fail(`Mobile number must have 11 digits, like 0300-1234567 (you entered ${d.length}).`);
+  if (!MOBILE_PREFIXES.includes(d.slice(0, 4))) fail(`${d.slice(0, 4)} is not a valid mobile network code.`);
+  return `${d.slice(0, 4)}-${d.slice(4)}`;
+}
+
+// Saved in lower case so Ali@Mail.com and ali@mail.com are the same account
+function email(v) {
+  if (typeof v !== 'string' || !v.trim()) fail('Please enter an email address.');
+  const s = v.trim().toLowerCase();
+  if (s.length > 254) fail('Email address is too long.');
+  const [local = ''] = s.split('@');
+  if (local.length > 64 || s.includes('..') ||
+      !/^[a-z0-9._%+-]+@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}$/.test(s)) fail('Please enter a valid email address, like name@example.com.');
+  return s;
+}
+
+// Strong password: 8-64 characters with upper case, lower case, a number and a symbol
+function password(pw, confirm, label = 'Password') {
+  if (typeof pw !== 'string' || !pw) fail(`${label} is required.`);
+  if (pw.length < 8) fail(`${label} must be at least 8 characters.`);
+  if (pw.length > 64 || Buffer.byteLength(pw) > 72) fail(`${label} can be at most 64 characters.`);
+  if (!/[a-z]/.test(pw) || !/[A-Z]/.test(pw) || !/\d/.test(pw) || !/[^A-Za-z0-9]/.test(pw))
+    fail(`${label} needs an upper case letter, a lower case letter, a number and a symbol (like @ or #).`);
+  if (confirm !== undefined && pw !== confirm) fail('The two passwords do not match.');
+  return pw;
+}
+
+function group(v) {
+  if (!GROUPS.includes(v)) fail('Please choose a blood group from the list.');
+  return v;
+}
+
+function city(v) {
+  if (!CITIES.includes(v)) fail('Please choose a city from the list.');
+  return v;
+}
+
+const isRealDate = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d) && !Number.isNaN(Date.parse(d + 'T00:00:00Z')) &&
+  new Date(d + 'T00:00:00Z').toISOString().startsWith(d);
+
+// A past (or today's) date. today = YYYY-MM-DD from the database clock.
+function pastDate(v, today, { optional = false, label = 'Date' } = {}) {
+  if (v === undefined || v === null || v === '') {
+    if (optional) return null;
+    fail(`${label} is required.`);
+  }
+  if (typeof v !== 'string' || !isRealDate(v)) fail(`${label} is not a valid date.`);
+  if (v > today) fail(`${label} cannot be in the future.`);
+  if (v < '1950-01-01') fail(`${label} is too far in the past.`);
+  return v;
+}
+
+// Database ids from the URL or body: whole positive numbers only
+function id(v, label = 'id') {
+  const s = String(v ?? '');
+  if (!/^[1-9]\d{0,9}$/.test(s)) fail(`Invalid ${label}.`);
+  return Number(s);
+}
+
+module.exports = {
+  Invalid, fail, GROUPS, COMPAT, CITIES, MOBILE_PREFIXES, clean,
+  name, patient, hospital, note, phone, email, password, group, city, pastDate, id,
+};
