@@ -23,8 +23,28 @@ For data that is kept forever, run it locally or use a hosted database.
 
 ## Run the tests
     npm test
-8 API tests check searching, registering, the 90-day rule, compatible groups, requests and
-bad input. They use a temporary database, so blood.db is never touched.
+10 API tests check searching, registering, the 90-day rule, compatible groups, requests,
+phone/name/city checks and bad input. They use a temporary database, so blood.db is never touched.
+
+## Demo data (for testing)
+42 donors, 3-4 in each of 12 cities (Abbottabad, Faisalabad, Gujranwala, Hyderabad, Islamabad,
+Karachi, Lahore, Multan, Peshawar, Quetta, Rawalpindi, Sialkot), all blood groups, and 8 requests.
+Some donors gave blood recently, so they are hidden from search: try "All donors" to see them.
+The demo data is in seed.js and is added only when the database is empty.
+After changing seed.js, delete blood.db and restart to load it.
+
+## Input checks
+| Field | Rule |
+|---|---|
+| Phone | Pakistani mobile: 11 digits starting with 03 (0300-1234567, 03001234567, 0300 1234567) or +92 300 1234567. Network code must be 030x-034x or 0355. Saved as 0300-1234567. |
+| Name / patient | 3-60 letters, spaces, dots, hyphens (no numbers) |
+| City | must be chosen from the list |
+| Blood group | must be one of the 8 groups |
+| Hospital | 3-80 characters |
+| Last donation | a real date, not in the future, not before 1950 |
+| Duplicate | one donor per phone number (0300 1234567 and +92 300 1234567 count as the same) |
+
+Wrong values are stopped in the browser first, and the server checks everything again with a clear message.
 
 ## Features
 - **Find blood**: pick a blood group and city; donors who gave blood in the last 90 days are hidden.
@@ -37,10 +57,11 @@ bad input. They use a temporary database, so blood.db is never touched.
 - **Become a donor**: shows when you can donate again as soon as you pick your last donation date.
   One profile per phone number.
 - **All donors**: everyone with their status, filter by name, city or blood group.
-- City suggestions in every city field, friendly error messages, works on phones.
+- City dropdowns everywhere (no spelling mistakes), friendly error messages, works on phones.
 
 ## Folder structure
 - server.js         -> backend: database tables + API routes + input checks
+- seed.js           -> city list + demo donors and requests
 - public/index.html -> page structure (4 tabs: Find, Requests, All donors, Register)
 - public/style.css  -> design
 - public/script.js  -> frontend logic (talks to the API with fetch)

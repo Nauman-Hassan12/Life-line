@@ -97,6 +97,7 @@ function setGroup(g) {
     x.setAttribute('aria-pressed', x.textContent === g);
   });
 }
+['d_group', 'r_group'].forEach((id) => $(id).add(new Option('Choose blood group', '')));
 GROUPS.forEach((g) => {
   const b = document.createElement('button');
   b.type = 'button';
@@ -124,9 +125,15 @@ async function loadStats() {
   $('segDone').textContent = s.fulfilled;
 }
 
+// Fill every city dropdown (they have a data-cities attribute holding the first, empty choice)
 async function loadCities() {
   const cities = await api('/api/cities');
-  $('cities').innerHTML = cities.map((c) => `<option value="${esc(c)}">`).join('');
+  document.querySelectorAll('select[data-cities]').forEach((sel) => {
+    const keep = sel.value;
+    sel.innerHTML = `<option value="">${esc(sel.dataset.cities)}</option>` +
+      cities.map((c) => `<option>${esc(c)}</option>`).join('');
+    sel.value = keep;
+  });
 }
 
 // ---------- Tab 1: search donors ----------
@@ -376,14 +383,14 @@ $('openRequest').onclick = openRequestDialog;
 $('closeRequest').onclick = () => $('requestDialog').close();
 $('searchBtn').onclick = loadDonors;
 $('compat').onchange = loadDonors;
-$('cityInput').addEventListener('keydown', (e) => e.key === 'Enter' && loadDonors());
+$('cityInput').onchange = loadDonors;
 
 function refreshAll() {
   loadStats().catch(() => toast('Cannot reach the server. Is it running?', true));
-  loadCities().catch(() => {});
   loadDonors();
   loadRequests();
   loadAllDonors();
 }
 route();
+loadCities().catch(() => toast('Cannot reach the server. Is it running?', true));
 refreshAll();
