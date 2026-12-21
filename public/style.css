@@ -12,6 +12,8 @@ What this file contains:
   - UI refresh (bottom of the file): login page panel, sign up role cards, dashboard banners in
     the role colour, the "how it works" strip, request progress tracker, admin number tiles,
     the green "Live" dot and the accepted-donor boxes with Call / WhatsApp
+  - Newer features (bottom of the file): hospital teal colour, verification / urgency badges,
+    timeline, share text, blood stock table, campaign cards, blood group chips, analytics bars
   - Phone layout: everything fits on small screens (no sideways scrolling)
 */
 :root{
@@ -376,3 +378,38 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
   .how li{padding:10px 12px}
   .auth-story h1{font-size:1.8rem}
 }
+
+/* ---------- newer features: hospitals (teal), verification, campaigns, stock, timeline, analytics ---------- */
+:root{--teal:#0E8A80;--teal-soft:#E0F4F2}
+.avatar.hospital,.role-dot.hospital{background:var(--teal)}
+.role-icon.hospital{background:var(--teal-soft)}
+.role-cards{grid-template-columns:repeat(3,1fr)}
+.role-card:has(input[value=hospital]:checked){border-color:var(--teal);background:#F3FBFA;box-shadow:0 0 0 4px var(--teal-soft)}
+.banner.hospital{background:linear-gradient(135deg,#12A397,#0B5E57);box-shadow:0 14px 36px rgba(11,94,87,.22)}
+.badge.urgent.soft{background:var(--red-soft);color:var(--red-dark)}
+.badge{margin-right:4px}
+.bad{color:var(--red-dark)!important;font-weight:700}
+.reminder{border-left:6px solid var(--teal);margin-top:18px}
+.share-text{white-space:pre-wrap;background:var(--bg);border-radius:10px;padding:14px;font:inherit;font-size:.9rem;margin:10px 0}
+.timeline{list-style:none;border-left:3px solid var(--line);margin:14px 0 10px 6px;padding-left:18px}
+.timeline li{position:relative;margin-bottom:14px;display:flex;flex-direction:column}
+.timeline li::before{content:'';position:absolute;left:-26px;top:5px;width:13px;height:13px;border-radius:50%;background:var(--red);border:3px solid #fff}
+.support summary{cursor:pointer;font-weight:700;font-size:.85rem;color:var(--red-dark);margin-top:8px}
+textarea{width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radius:10px;font:inherit}
+.stock{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.stock-row{display:grid;grid-template-columns:52px 1fr auto;gap:8px;align-items:center}
+.stock-row .btn{margin:0;width:auto;padding:10px 12px}
+.stock-row input.low{border-color:var(--red);color:var(--red);font-weight:700}
+.pill.sm{display:inline-grid;min-width:34px;height:24px;font-size:.8rem;border-radius:6px}
+.group-title{margin:26px 0 12px}
+.campaign{display:flex;flex-direction:column;gap:6px;border-top:5px solid var(--teal)}
+.campaign.active{border-top-color:var(--red)}
+.campaign.completed{opacity:.7;border-top-color:var(--line)}
+#cp_groups{grid-template-columns:repeat(4,1fr)}
+.chip{display:flex;gap:6px;align-items:center;justify-content:center;border:1.5px solid var(--line);border-radius:10px;padding:8px;font-weight:800;cursor:pointer}
+.chip input{width:auto;accent-color:var(--red)}
+.chip:has(input:checked){border-color:var(--red);background:var(--red-soft);color:var(--red-dark)}
+.bar-row{display:grid;grid-template-columns:110px 1fr 40px;gap:10px;align-items:center;margin:6px 0;font-size:.9rem}
+.bar-row i{height:12px;border-radius:6px;background:var(--red);min-width:4px}
+.bar-row b{text-align:right}
+@media (max-width:700px){.stock{grid-template-columns:1fr}.role-cards{grid-template-columns:1fr}#cp_groups{grid-template-columns:repeat(4,1fr)}}

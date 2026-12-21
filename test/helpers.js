@@ -78,4 +78,5 @@ async function logIn(email, password) {
 }
 const admin = () => logIn('admin@lifeline.test', 'Admin@12345');
 
-module.exports = { start, stop, client, db, PASSWORD, donorForm, requesterForm, requestForm, signUp, logIn, admin };
+const baseUrl = () => base;
+module.exports = { start, stop, base: baseUrl, client, db, PASSWORD, donorForm, requesterForm, requestForm, signUp, logIn, admin };

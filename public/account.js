@@ -22,6 +22,8 @@
 //         "Edit", "Mark fulfilled", "Reopen", "Cancel" buttons
 //       * admin: statistics and the Users / Requests / Reports / Email outbox tabs with
 //         "Suspend", "Re-activate", "Mark reviewed", "Resolve" buttons
+//   - Hospital sign up and dashboard (teal) and the newer admin tabs (Verify requests, Hospitals,
+//     Campaigns, Analytics, Audit log) are drawn with the helpers in features.js
 //   - Live updates: every 15 seconds the page asks the server for news, so what one role does
 //     shows up for the others without refreshing (with a 🔔 pop-up for new notifications)
 //   - Starts the app when the page opens (at the bottom of the file)
@@ -32,7 +34,7 @@
 
 let dash = null;            // last dashboard data
 let adminData = null;       // last admin overview
-let adminTab = 'users';
+let adminTab = 'verify';
 let resetCode = '';         // code from a "reset password" email link
 
 // ---------- who is logged in ----------
@@ -41,7 +43,7 @@ async function loadMe() {
   updateNav();
 }
 
-const ROLE_NAMES = { donor: 'Donor', requester: 'Requester', admin: 'Admin' };
+const ROLE_NAMES = { donor: 'Donor', requester: 'Requester', hospital: 'Hospital', admin: 'Admin' };
 function updateNav() {
   document.querySelectorAll('.guest').forEach((el) => (el.hidden = !!me));
   document.querySelectorAll('.member').forEach((el) => (el.hidden = !me));
@@ -77,9 +79,11 @@ document.addEventListener('input', (e) => {
 
 // ---------- sign up ----------
 function showRoleFields() {
-  const donor = document.querySelector('input[name=role]:checked').value === 'donor';
-  $('donorFields').hidden = !donor;
-  $('donorFields').disabled = !donor;          // disabled fields are not checked or sent
+  const role = document.querySelector('input[name=role]:checked').value;
+  for (const [id, on] of [['donorFields', role === 'donor'], ['orgFields', role === 'hospital']]) {
+    $(id).hidden = !on;
+    $(id).disabled = !on;                      // disabled fields are not checked or sent
+  }
 }
 document.querySelectorAll('input[name=role]').forEach((r) => (r.onchange = showRoleFields));
 showRoleFields();
@@ -95,6 +99,7 @@ $('donorForm').onsubmit = (e) => {
         password: $('d_password').value, confirm: $('d_confirm').value,
       };
       if (role === 'donor') Object.assign(body, { blood_group: $('d_group').value, city: $('d_city').value, last_donation: $('d_last').value });
+      if (role === 'hospital') Object.assign(body, { org_type: $('o_type').value, city: $('o_city').value, address: $('o_address').value });
       const res = await api('/api/auth/register', 'POST', body);
       me = res.user;
       lastVerifyLink = res.demo_verify_link;
@@ -120,6 +125,7 @@ $('showForgot').onclick = () => showLoginForm('forgotForm');
 const DEMO = {
   donor: ['ahmed@lifeline.test', 'Demo@1234'],
   requester: ['requester@lifeline.test', 'Demo@1234'],
+  hospital: ['hospital@lifeline.test', 'Demo@1234'],
   admin: ['admin@lifeline.test', 'Admin@12345'],
 };
 document.querySelectorAll('[data-demo]').forEach((b) => (b.onclick = () => {
@@ -249,6 +255,7 @@ async function loadDashboard() {
     me = dash.user;
     announceNew(dash.notifications);
     if (me.role === 'admin') adminData = await api('/api/admin/overview');
+    if (me.role === 'hospital') orgData = await api('/api/org/dashboard');
     renderDashboard();
   } catch (err) {
     if (/log in/i.test(err.message)) { me = null; updateNav(); location.hash = 'login'; }
@@ -297,16 +304,18 @@ function renderDashboard() {
       </section>
     </div>`;
 
-  if (u.role === 'donor') html += donorSections();
-  if (u.role === 'requester') html += requesterSections();
+  if (u.role === 'donor') html += donorSections() + donorExtras();
+  if (u.role === 'requester') html += requesterSections() + requesterExtras();
+  if (u.role === 'hospital') html += hospitalSections();
   if (u.role === 'admin') html += adminSections();
   $('dash').innerHTML = html;
   fillCitySelects();
+  fillHospitals();
 }
 
 // Big coloured box at the top: greeting, what matters most for this role, quick buttons
 function banner(u) {
-  const roleName = { donor: 'Donor', requester: 'Requester', admin: 'Administrator' }[u.role];
+  const roleName = { donor: 'Donor', requester: 'Requester', hospital: 'Hospital / blood bank', admin: 'Administrator' }[u.role];
   let line = '';
   let buttons = '';
   if (u.role === 'donor' && dash.donor) {
@@ -327,10 +336,17 @@ function banner(u) {
     buttons = `<button class="btn small light" data-act="post">+ Post a request</button>
       <a class="btn small outline" href="#find">Find donors</a>`;
   }
+  if (u.role === 'hospital' && orgData?.org) {
+    const booked = (orgData.appointments || []).filter((a) => a.status === 'booked').length;
+    line = !orgData.org.approved ? 'Your organization is waiting for an administrator to approve it.'
+      : `${plural(booked, 'donor appointment')} booked. Keep your blood stock up to date so admins see shortages.`;
+    buttons = `<a class="btn small light" href="#campaigns">Campaigns</a><a class="btn small outline" href="#requests">Requests</a>`;
+  }
   if (u.role === 'admin' && adminData) {
     const s = adminData.stats;
-    line = `${plural(adminData.users.length, 'account')}, ${plural(s.open_requests, 'open request')} and ${plural(s.open_reports, 'open report')} to look at.`;
-    buttons = `<button class="btn small light" data-dact="admin-tab" data-tab="reports">Check reports</button>
+    line = `${plural(s.pending_verification, 'request')} to verify, ${plural(s.pending_orgs, 'organization')} to approve and ${plural(s.open_reports, 'open report')}.`;
+    buttons = `<button class="btn small light" data-dact="admin-tab" data-tab="verify">Verify requests</button>
+      <button class="btn small outline" data-dact="admin-tab" data-tab="reports">Check reports</button>
       <button class="btn small outline" data-dact="admin-tab" data-tab="users">Manage accounts</button>`;
   }
   return `
@@ -417,7 +433,7 @@ function donorSections() {
           <p class="form-error" id="donationError" role="alert"></p>
         </form>
         <h4>Donation history</h4>
-        ${dash.donations.length ? `<ul class="list">${dash.donations.map((x) => `<li>${fmtDate(x.date)}</li>`).join('')}</ul>` : '<p class="muted">No donations recorded yet.</p>'}
+        ${dash.donations.length ? `<ul class="list">${dash.donations.map((x) => `<li>${fmtDate(x.date)} ${x.verified_by ? `<span class="badge ok">✔ verified by ${esc(x.verified_by)}</span>` : '<span class="muted">· self-reported</span>'}</li>`).join('')}</ul>` : '<p class="muted">No donations recorded yet.</p>'}
       </section>
       <section class="card" id="incomingBox">
         <h3>Requests I can help with <span class="muted">(${esc(d.city)}, compatible with ${esc(d.blood_group)})</span></h3>
@@ -426,6 +442,7 @@ function donorSections() {
             <b class="pill">${esc(r.blood_group)}</b>
             <div>
               <b>${esc(r.patient)}</b> · ${esc(r.hospital)} <span class="muted">· ${timeAgo(r.created_at)}</span>
+              <div>${urgencyBadge(r)} <span class="badge match">${unitsText(r)}</span> ${verifyBadge(r)}</div>
               ${r.note ? `<p class="small">${esc(r.note)}</p>` : ''}
               ${answer(r)}${r.my_response === 'accepted' ? '<p class="small good">The requester can now see your name and number.</p>' : ''}
               <div class="actions">
@@ -452,7 +469,8 @@ function requesterSections() {
     <div class="req">
       <b class="pill">${esc(r.blood_group)}</b>
       <div>
-        <b>${esc(r.patient)}</b> · ${esc(r.hospital)}, ${esc(r.city)} <span class="muted">· posted ${timeAgo(r.created_at)}</span>
+        <b>${code('R', r.id)} · ${esc(r.patient)}</b> · ${esc(r.hospital)}, ${esc(r.city)} <span class="muted">· posted ${timeAgo(r.created_at)}</span>
+        <div>${urgencyBadge(r)} <span class="badge match">${unitsText(r)}</span> ${r.cancelled ? '' : verifyBadge(r)}</div>
         ${r.note ? `<p class="small">${esc(r.note)}</p>` : ''}
         ${r.cancelled ? '<span class="badge wait">Cancelled</span>' : progressSteps(r.accepted.length, r.fulfilled)}
         ${r.cancelled ? '' : r.fulfilled ? '<span class="badge done">Fulfilled</span>' : '<span class="badge urgent">Open</span>'}
@@ -467,7 +485,10 @@ function requesterSections() {
               <a class="wa" href="${esc(waLink(a.phone, `Assalam o Alaikum ${a.name}, thank you for accepting the LifeLine request for ${r.patient} at ${r.hospital}.`))}" target="_blank" rel="noopener">WhatsApp</a>
             </div>
           </div>`).join('')}</div>` : ''}
+        ${supportBox(r)}
         <div class="actions">
+          <button data-fact="timeline" data-id="${r.id}">Timeline</button>
+          ${!r.cancelled && r.verification !== 'rejected' ? `<button data-fact="share" data-id="${r.id}">Share</button>` : ''}
           ${!r.fulfilled && !r.cancelled ? `
             <button data-dact="edit-request" data-id="${r.id}">Edit</button>
             <button data-act="fulfill" data-id="${r.id}">Mark fulfilled</button>
@@ -490,9 +511,11 @@ function adminSections() {
   if (!a) return '';
   const s = a.stats;
   const stat = (n, label, tone = '') => `<div class="tile ${tone}"><b>${n}</b><span>${label}</span></div>`;
-  const tabs = [['users', `Accounts (${a.users.length})`], ['requests', `Requests (${a.requests.length})`],
-    ['reports', `Reports (${s.open_reports} open)`], ['outbox', 'Email outbox']];
-  let body = '';
+  const tabs = [['verify', `Verify requests (${s.pending_verification})`], ['users', `Accounts (${a.users.length})`],
+    ['orgs', `Hospitals (${s.pending_orgs} waiting)`], ['requests', `Requests (${a.requests.length})`],
+    ['reports', `Reports (${s.open_reports} open)`], ['campaigns', `Campaigns (${a.campaigns.length})`],
+    ['analytics', 'Analytics'], ['audit', 'Audit log'], ['outbox', 'Email outbox']];
+  let body = adminExtraTab(a, adminTab);
   if (adminTab === 'users') body = `<div class="table-wrap"><table class="data">
       <tr><th>ID</th><th>Name</th><th>Email / phone</th><th>Role</th><th>Donor</th><th>Status</th><th></th></tr>
       ${a.users.map((x) => `<tr>
@@ -513,10 +536,10 @@ function adminSections() {
       ${a.requests.map((r) => `<tr>
         <td>${r.id}</td><td>${esc(r.patient)}</td><td>${esc(r.blood_group)}</td><td>${esc(r.hospital)}, ${esc(r.city)}</td>
         <td>${esc(r.owner || 'Before accounts')}</td>
-        <td>${r.cancelled ? 'Cancelled' : r.fulfilled ? 'Fulfilled' : 'Open'}${r.accepted ? ` · ${r.accepted} accepted` : ''}</td>
+        <td>${r.cancelled ? 'Cancelled' : r.fulfilled ? 'Fulfilled' : 'Open'}${r.accepted ? ` · ${r.accepted} accepted` : ''}<br>${verifyBadge(r)}</td>
         <td class="actions">${r.cancelled ? '' : r.fulfilled
           ? `<button data-act="reopen" data-id="${r.id}">Reopen</button>`
-          : `<button data-act="fulfill" data-id="${r.id}">Fulfil</button><button data-act="cancel" data-id="${r.id}">Cancel</button>`}</td>
+          : `<button data-act="fulfill" data-id="${r.id}">Fulfil</button><button data-act="cancel" data-id="${r.id}">Cancel</button>`}<button data-fact="timeline" data-id="${r.id}">Timeline</button></td>
       </tr>`).join('')}</table></div>`;
   if (adminTab === 'reports') body = a.reports.length ? `<div class="table-wrap"><table class="data">
       <tr><th>About</th><th>Reason</th><th>From</th><th>Status</th><th></th></tr>
@@ -536,6 +559,7 @@ function adminSections() {
         ${stat(s.donors, 'donors', 'red')}${stat(s.donor_accounts, 'donor accounts')}${stat(s.requesters, 'requesters')}
         ${stat(s.open_requests, 'open requests', 'red')}${stat(s.fulfilled, 'fulfilled', 'green')}${stat(s.donations, 'donations', 'green')}
         ${stat(s.suspended, 'suspended', 'grey')}${stat(s.open_reports, 'open reports', s.open_reports ? 'amber' : 'grey')}
+        ${stat(s.pending_verification, 'to verify', s.pending_verification ? 'amber' : 'grey')}${stat(s.pending_orgs, 'hospitals waiting', s.pending_orgs ? 'amber' : 'grey')}${stat(s.verified_donations, 'verified donations', 'green')}
       </div>
     </section>
     <section class="card">
@@ -632,6 +656,7 @@ setInterval(async () => {
     }
     loadStats().catch(() => {});
     if (tab === 'requests') loadRequests();
+    if (tab === 'campaigns') loadCampaigns();
   } catch { /* try again next time */ }
 }, 15000);
 

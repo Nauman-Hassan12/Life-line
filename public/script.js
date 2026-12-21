@@ -18,9 +18,11 @@
 //   - All donors page: the list of every donor and the filter box
 //   - Sign up page: "next donation date" hint under the last donation date
 //   - progressSteps(): the "Posted -> Donor found -> Fulfilled" tracker on request cards
+//   - Request cards also show the R-00001 code, units, urgency and verification badges; "Share" and
+//     "Timeline" open pop-ups from features.js; requesters get a "☆ Save" button on donor cards
 //   - refreshAll(): reloads the lists after something changes
 const GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-const TABS = ['find', 'requests', 'donors', 'register', 'login', 'dashboard'];
+const TABS = ['find', 'requests', 'donors', 'campaigns', 'register', 'login', 'dashboard'];
 
 // Who can give blood to whom (patient group -> donor groups). Same table as server.js.
 const COMPAT = {
@@ -125,6 +127,7 @@ function route() {
   if (tab === 'dashboard') loadDashboard();
   if (tab === 'requests' && me) loadRequests();                           // always show the newest data
   if (tab === 'donors' && me) loadAllDonors();
+  if (tab === 'campaigns' && me) loadCampaigns();                         // features.js
   document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.dataset.view !== tab));
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
@@ -202,6 +205,7 @@ async function loadDonors() {
               <a class="call" href="tel:${esc(d.phone)}">Call ${esc(d.phone)}</a>
               <a class="wa" href="${esc(waLink(d.phone, `Assalam o Alaikum ${d.name}, I found you on LifeLine. We need ${selectedGroup || d.blood_group} blood in ${d.city}. Can you help?`))}" target="_blank" rel="noopener">WhatsApp</a>
               ${me?.role === 'admin' ? `<button data-act="donated" data-id="${d.id}" data-name="${esc(d.name)}">Donated today</button>` : ''}
+              ${me?.role === 'requester' ? `<button data-fact="save" data-id="${d.id}">☆ Save</button>` : ''}
               ${me && me.role !== 'admin' ? `<button class="quiet" data-act="report" data-type="donor" data-id="${d.id}" data-name="${esc(d.name)}">Report</button>` : ''}
             </div>
           </div>
@@ -216,12 +220,7 @@ async function loadDonors() {
 }
 
 // ---------- Tab 2: requests (open / fulfilled) ----------
-function shareText(r) {
-  return `URGENT: ${r.blood_group} blood needed for ${r.patient} at ${r.hospital}, ${r.city}.` +
-    `${r.note ? ' ' + r.note + '.' : ''} Contact: ${r.phone}. Please share. (LifeLine)`;
-}
-
-let openRequests = [];       // kept so the Share button can build its message
+let openRequests = [];       // kept so the Edit button can fill in the form
 let requestNo = 0;
 async function loadRequests() {
   const mine = ++requestNo;
@@ -245,8 +244,9 @@ async function loadRequests() {
           <div>
             ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}
             ${progressSteps(r.accepted, !open)}
-            <div class="badges">${open
-              ? `<span class="badge urgent">Urgent</span><span class="badge ${r.helpers ? 'ok' : 'wait'}">${
+            <p class="small">${code('R', r.id)} · ${unitsText(r)} needed</p>
+            <div class="badges">${verifyBadge(r)}${open
+              ? `${urgencyBadge(r)}<span class="badge ${r.helpers ? 'ok' : 'wait'}">${
                   r.helpers ? plural(r.helpers, 'donor') + ' can help' : 'No matching donors yet'}</span>${
                   r.accepted ? `<span class="badge match">${plural(r.accepted, 'donor')} accepted</span>` : ''}${
                   r.mine ? '<span class="badge mine">Your request</span>' : ''}`
@@ -255,7 +255,8 @@ async function loadRequests() {
               ${open ? `
                 <a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>
                 <button data-act="find" data-group="${esc(r.blood_group)}" data-city="${esc(r.city)}">Find donors</button>
-                <button data-act="share" data-id="${r.id}">Share</button>
+                <button data-fact="share" data-id="${r.id}">Share</button>
+                ${r.can_manage ? `<button data-fact="timeline" data-id="${r.id}">Timeline</button>` : ''}
                 ${r.can_manage ? `
                   <button data-act="edit" data-id="${r.id}">Edit</button>
                   <button data-act="fulfill" data-id="${r.id}">Mark fulfilled</button>
@@ -319,7 +320,6 @@ document.addEventListener('click', async (e) => {
       location.hash = 'find';
       return loadDonors();
     }
-    if (act === 'share') return shareRequest(openRequests.find((r) => String(r.id) === id));
     if (act === 'edit') return openRequestDialog(openRequests.find((r) => String(r.id) === id));
     if (act === 'report') return openReport(b.dataset.type, id, name);    // account.js
 
@@ -348,21 +348,6 @@ document.addEventListener('click', async (e) => {
   } catch (err) { toast(err.message, true); }
 });
 
-// Share a request: phone share sheet if available, otherwise copy the text
-async function shareRequest(r) {
-  if (!r) return;
-  const message = shareText(r);
-  try {
-    if (navigator.share) {
-      await navigator.share({ title: 'Urgent blood request', text: message });
-    } else {
-      await navigator.clipboard.writeText(message);
-      toast('Request copied. Paste it in WhatsApp or anywhere else.');
-    }
-  } catch (err) {
-    if (err.name !== 'AbortError') toast('Could not share. Please copy the details by hand.', true);
-  }
-}
 
 function syncSeg() {
   document.querySelectorAll('[data-view=requests] .seg button').forEach((x) => x.classList.toggle('on', x.dataset.status === reqStatus));
@@ -421,6 +406,7 @@ $('requestForm').onsubmit = (e) => {
       const body = {
         patient: $('r_patient').value, blood_group: $('r_group').value, hospital: $('r_hospital').value,
         city: $('r_city').value, phone: $('r_phone').value, note: $('r_note').value,
+        units: Number($('r_units').value), urgency: $('r_urgency').value,
       };
       if (id) await api(`/api/requests/${id}`, 'PUT', body);
       else await api('/api/requests', 'POST', body);
@@ -445,7 +431,7 @@ function openRequestDialog(r) {
   $('requestTitle').textContent = r ? 'Edit request' : 'Post an urgent request';
   $('requestSave').textContent = r ? 'Save changes' : 'Post request';
   if (r) {
-    for (const f of ['patient', 'blood_group', 'hospital', 'city', 'phone', 'note']) $('r_' + (f === 'blood_group' ? 'group' : f)).value = r[f] || '';
+    for (const f of ['patient', 'blood_group', 'hospital', 'city', 'phone', 'note', 'units', 'urgency']) $('r_' + (f === 'blood_group' ? 'group' : f)).value = r[f] || '';
   } else {
     if (selectedGroup) $('r_group').value = selectedGroup;          // reuse what was searched
     if ($('cityInput').value) $('r_city').value = $('cityInput').value;

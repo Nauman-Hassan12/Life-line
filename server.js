@@ -19,14 +19,17 @@
 //   - POST /api/reports  -> "Report" button on a donor or request card
 //   - GET  /api/stats    -> the numbers at the top of the Find blood page
 //   - GET  /api/cities   -> the city list for every city dropdown
-//   - Connects account.js (sign up, login, dashboards) and admin.js (admin panel)
+//   - Requests also get units, urgency, a verification status (pending / verified / rejected; rejected ones
+//     are hidden from the board) and timeline events; requesters' donor searches are saved as private history
+//   - Connects account.js (sign up, login, dashboards), admin.js (admin panel), features.js
+//     (saved donors, timeline, share, certificate, reminders) and hospital.js (hospitals, appointments, campaigns)
 //   - Error handler: every mistake becomes a clear JSON message, the server never crashes
 // Other files: db.js (database), auth.js (login cookie, roles), validate.js (input rules),
 //              account.js (accounts), admin.js (admin), seed.js (demo data)
 
 const express = require('express');
 const path = require('path');
-const { db, ready, ELIGIBLE, SEARCHABLE, today, recordDonation, notify, transaction } = require('./db');
+const { db, ready, ELIGIBLE, SEARCHABLE, today, recordDonation, notify, transaction, logEvent } = require('./db');
 const v = require('./validate');
 const { loadUser, requireUser, requireRole } = require('./auth');
 
@@ -67,6 +70,13 @@ app.get('/api/donors', requireUser, async (req, res) => {
   const group = v.GROUPS.includes(req.query.group) ? req.query.group : '';
   const city = v.CITIES.includes(req.query.city) ? req.query.city : '';
   const groups = group ? (req.query.compatible === '1' ? v.COMPAT[group] : [group]) : v.GROUPS;
+  // Requesters get a private search history (only real searches, not the same one twice in a row)
+  if (req.user.role === 'requester' && (group || city)) {
+    const last = await db.get('SELECT blood_group, city, compatible FROM search_history WHERE user_id = ? ORDER BY id DESC LIMIT 1', req.user.id);
+    const compat = req.query.compatible === '1' ? 1 : 0;
+    if (!last || last.blood_group !== group || last.city !== city || last.compatible !== compat)
+      await db.run('INSERT INTO search_history (user_id, blood_group, city, compatible) VALUES (?, ?, ?, ?)', req.user.id, group, city, compat);
+  }
 
   res.json(await db.all(`
     SELECT id, name, blood_group, city, phone, last_donation FROM donors
@@ -102,8 +112,8 @@ app.get('/api/requests', requireUser, async (req, res) => {
   const done = req.query.status === 'fulfilled' ? 1 : 0;
   const rows = await db.all(`
     SELECT r.*, (SELECT COUNT(*) FROM responses WHERE request_id = r.id AND status = 'accepted') AS accepted
-    FROM requests r WHERE fulfilled = ? AND cancelled = 0
-    ORDER BY ${done ? 'fulfilled_at' : 'id'} DESC`, done);
+    FROM requests r WHERE fulfilled = ? AND cancelled = 0 AND verification != 'rejected'
+    ORDER BY ${done ? 'fulfilled_at' : "urgency = 'critical' DESC, id"} DESC`, done);
   // how many donors can give now, per city and group (one query, then counted for each request)
   const canGive = await db.all(`SELECT city, blood_group, COUNT(*) AS n FROM donors WHERE ${SEARCHABLE} GROUP BY city, blood_group`);
 
@@ -111,8 +121,10 @@ app.get('/api/requests', requireUser, async (req, res) => {
     const groups = v.COMPAT[r.blood_group] || [r.blood_group];
     const helpers = done ? undefined : canGive.filter((x) => x.city === r.city && groups.includes(x.blood_group))
       .reduce((sum, x) => sum + x.n, 0);
-    const { user_id, ...shown } = r;                            // never send account ids to the page
-    return { ...shown, helpers, mine: user_id === req.user.id, can_manage: isAdmin(req) || user_id === req.user.id };
+    // never send account ids, and the admin note / supporting details only to the owner or an admin
+    const { user_id, verify_note, support_info, ...shown } = r;
+    const manage = isAdmin(req) || user_id === req.user.id;
+    return { ...shown, helpers, ...(manage ? { verify_note, support_info } : {}), mine: user_id === req.user.id, can_manage: isAdmin(req) || user_id === req.user.id };
   }));
 });
 
@@ -120,6 +132,8 @@ function readRequest(body) {
   return {
     patient: v.patient(body.patient), blood_group: v.group(body.blood_group), city: v.city(body.city),
     hospital: v.hospital(body.hospital), phone: v.phone(body.phone), note: v.note(body.note),
+    units: v.int(body.units ?? 1, 1, 20, 'Units needed'),
+    urgency: v.oneOf(body.urgency ?? 'urgent', ['critical', 'urgent', 'normal'], 'urgency'),
   };
 }
 
@@ -127,12 +141,14 @@ function readRequest(body) {
 app.post('/api/requests', requireRole('requester'), async (req, res) => {
   const r = readRequest(req.body || {});
   const id = await transaction(async (q) => {
-    const newId = (await q.run(`INSERT INTO requests (patient, blood_group, city, hospital, phone, note, user_id)
-      VALUES (?,?,?,?,?,?,?)`, r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, req.user.id)).lastInsertRowid;
+    const newId = (await q.run(`INSERT INTO requests (patient, blood_group, city, hospital, phone, note, units, urgency, user_id)
+      VALUES (?,?,?,?,?,?,?,?,?)`, r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, r.units, r.urgency, req.user.id)).lastInsertRowid;
+    await logEvent(newId, req.user.id, 'Request posted', q);
     // tell donors in that city who can give to this patient
     const donors = await q.all(`SELECT user_id FROM donors WHERE user_id IS NOT NULL AND ${SEARCHABLE} AND city = ?
       AND blood_group IN (${marks(v.COMPAT[r.blood_group])})`, r.city, ...v.COMPAT[r.blood_group]);
     for (const d of donors) await notify(d.user_id, `New ${r.blood_group} request in ${r.city}: ${r.patient} at ${r.hospital}.`, q);
+    await logEvent(newId, null, `${donors.length} matching donor${donors.length === 1 ? '' : 's'} alerted`, q);
     return newId;
   });
   res.status(201).json({ ok: true, id });
@@ -144,8 +160,11 @@ app.put('/api/requests/:id', async (req, res) => {
   mustManage(req, old);
   if (old.fulfilled || old.cancelled) v.fail('Only open requests can be edited.');
   const r = readRequest(req.body || {});
-  await db.run('UPDATE requests SET patient=?, blood_group=?, city=?, hospital=?, phone=?, note=? WHERE id=?',
-    r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, old.id);
+  // changed details must be checked again, so a verified request goes back to "pending"
+  await db.run(`UPDATE requests SET patient=?, blood_group=?, city=?, hospital=?, phone=?, note=?, units=?, urgency=?,
+    verification = CASE WHEN ? THEN verification ELSE 'pending' END WHERE id=?`,
+    r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, r.units, r.urgency, isAdmin(req) ? 1 : 0, old.id);
+  await logEvent(old.id, req.user.id, isAdmin(req) ? 'Details edited by an administrator' : 'Details edited (verification checked again)');
   res.json({ ok: true });
 });
 
@@ -154,6 +173,7 @@ app.put('/api/requests/:id/cancel', async (req, res) => {
   mustManage(req, r);
   if (r.fulfilled) v.fail('A fulfilled request cannot be cancelled.');
   await db.run('UPDATE requests SET cancelled = 1 WHERE id = ?', r.id);
+  await logEvent(r.id, req.user.id, 'Request cancelled');
   res.json({ ok: true });
 });
 
@@ -162,6 +182,7 @@ app.put('/api/requests/:id/fulfill', async (req, res) => {
   mustManage(req, r);
   if (r.cancelled) v.fail('This request was cancelled.');
   await db.run('UPDATE requests SET fulfilled = 1, fulfilled_at = CURRENT_TIMESTAMP WHERE id = ?', r.id);
+  await logEvent(r.id, req.user.id, 'Marked fulfilled');
   res.json({ ok: true });
 });
 
@@ -170,6 +191,7 @@ app.put('/api/requests/:id/reopen', async (req, res) => {
   mustManage(req, r);
   if (r.cancelled) v.fail('This request was cancelled.');
   await db.run('UPDATE requests SET fulfilled = 0, fulfilled_at = NULL WHERE id = ?', r.id);
+  await logEvent(r.id, req.user.id, 'Reopened');
   res.json({ ok: true });
 });
 
@@ -202,6 +224,8 @@ app.get('/api/cities', (req, res) => res.json(v.CITIES));
 // Accounts, dashboards and the admin area
 app.use('/api', require('./account'));
 app.use('/api/admin', require('./admin'));
+app.use('/api', require('./features'));      // saved donors, searches, timeline, sharing, certificate, reminders
+app.use('/api', require('./hospital'));      // hospitals / blood banks, appointments, campaigns
 
 // Unknown API address -> JSON error (not an HTML page)
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found.' }));

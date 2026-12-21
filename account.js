@@ -15,9 +15,11 @@
 //   - POST /api/me/donations   -> donor's "Add donation" form
 //   - POST /api/requests/:id/respond -> donor's "I can donate" / "Decline" buttons
 //   - POST /api/me/notifications/read -> "Mark all read" button
-//   - GET  /api/me/dashboard   -> all data for the donor or requester dashboard
+//   - GET  /api/me/dashboard   -> all data for the donor or requester dashboard (donor: eligibility reminder,
+//     appointments, verified donations; requester: saved donors, recent searches, verification status)
+//   Sign up also accepts role 'hospital' (organization type, city, address; waits for admin approval).
 const express = require('express');
-const { db, ELIGIBLE, today, sha256, randomCode, recordDonation, notify, sendEmail, transaction } = require('./db');
+const { db, ELIGIBLE, today, sha256, randomCode, recordDonation, notify, sendEmail, transaction, logEvent } = require('./db');
 const v = require('./validate');
 const { hashPassword, checkPassword, startSession, endSession, requireUser, requireRole, limit, publicUser } = require('./auth');
 
@@ -35,7 +37,7 @@ async function sendVerification(req, user) {
 
 // The donor profile that belongs to an account (with eligibility worked out by the server)
 const donorOf = (userId) => db.get(`
-  SELECT id, name, blood_group, city, phone, last_donation, available,
+  SELECT id, name, blood_group, city, phone, last_donation, available, reminders, remind_days, reminded_for,
          CASE WHEN ${ELIGIBLE} THEN 1 ELSE 0 END AS eligible,
          date(last_donation, '+90 days') AS next_date
   FROM donors WHERE user_id = ?`, userId);
@@ -44,12 +46,17 @@ const donorOf = (userId) => db.get(`
 router.post('/auth/register', limit('register', 20, 60), async (req, res) => {
   const b = req.body || {};
   // Only donor or requester can be chosen here. Admin rights are given on the server only.
-  if (!['donor', 'requester'].includes(b.role)) v.fail('Please choose an account type: donor or requester.');
+  if (!['donor', 'requester', 'hospital'].includes(b.role)) v.fail('Please choose an account type: donor, requester or hospital.');
   const role = b.role;
   const name = v.name(b.name, 'Full name');
   const email = v.email(b.email);
   const phone = v.phone(b.phone);
   v.password(b.password, b.confirm);
+  // Hospitals / blood banks: they can only use hospital tools after an administrator approves them
+  const org = role === 'hospital' ? {
+    type: v.oneOf(b.org_type, ['hospital', 'blood_bank'], 'organization type'),
+    city: v.city(b.city), address: v.text(b.address, 5, 120, 'Address'),
+  } : null;
   let donor = null;
   if (role === 'donor') {
     donor = { group: v.group(b.blood_group), city: v.city(b.city),
@@ -78,6 +85,7 @@ router.post('/auth/register', limit('register', 20, 60), async (req, res) => {
       }
       if (donor.last) await recordDonation(donorId, donor.last, q);
     }
+    if (org) await q.run('INSERT INTO organizations (user_id, type, city, address) VALUES (?, ?, ?, ?)', id, org.type, org.city, org.address);
     await notify(id, 'Welcome to LifeLine! Please verify your email address.', q);
     return q.get('SELECT * FROM users WHERE id = ?', id);
   });
@@ -214,7 +222,7 @@ router.post('/requests/:id/respond', requireRole('donor'), async (req, res) => {
   if (!['accepted', 'declined'].includes(status)) v.fail('Answer must be accepted or declined.');
   const r = await db.get('SELECT * FROM requests WHERE id = ?', v.id(req.params.id, 'request id'));
   if (!r) v.fail('Request not found.', 404);
-  if (r.fulfilled || r.cancelled) v.fail('This request is no longer open.');
+  if (r.fulfilled || r.cancelled || r.verification === 'rejected') v.fail('This request is no longer open.');
   const donor = await donorOf(req.user.id);
   if (!donor) v.fail('Donor profile not found.', 404);
   if (!v.COMPAT[r.blood_group].includes(donor.blood_group)) v.fail(`Your blood group (${donor.blood_group}) cannot be given to a ${r.blood_group} patient.`);
@@ -223,6 +231,7 @@ router.post('/requests/:id/respond', requireRole('donor'), async (req, res) => {
   await db.run(`INSERT INTO responses (request_id, donor_id, status) VALUES (?, ?, ?)
               ON CONFLICT (request_id, donor_id) DO UPDATE SET status = excluded.status, updated_at = CURRENT_TIMESTAMP`,
     r.id, donor.id, status);
+  await logEvent(r.id, req.user.id, `Donor ${donor.name} (${donor.blood_group}) ${status === 'accepted' ? 'can donate' : 'declined'}`);
   if (status === 'accepted') await notify(r.user_id, `${donor.name} (${donor.blood_group}) can donate for ${r.patient}. Call ${donor.phone}.`);
   res.json({ ok: true });
 });
@@ -236,7 +245,21 @@ router.post('/me/notifications/read', requireUser, async (req, res) => {
 // ---------- dashboard: everything for the logged-in user in one call ----------
 router.get('/me/dashboard', requireUser, async (req, res) => {
   const u = req.user;
+  // Donation eligibility reminder: uses the same 90-day calculation (next_date). Sent once per date.
+  let reminder = null;
+  const me = u.role === 'donor' ? await donorOf(u.id) : null;
+  if (me?.next_date && me.reminders && !me.eligible) {
+    const days = Math.round((Date.parse(me.next_date) - Date.parse(today())) / 864e5);
+    if (days <= me.remind_days) {
+      reminder = { date: me.next_date, days };
+      if (me.reminded_for !== me.next_date) {
+        await notify(u.id, `Reminder: you can donate blood again from ${me.next_date} (${days} day${days === 1 ? '' : 's'} to go).`);
+        await db.run('UPDATE donors SET reminded_for = ? WHERE id = ?', me.next_date, me.id);
+      }
+    }
+  }
   const out = {
+    reminder,
     user: publicUser(u),
     notifications: await db.all('SELECT id, message, is_read, created_at FROM notifications WHERE user_id = ? ORDER BY id DESC LIMIT 20', u.id),
   };
@@ -244,14 +267,18 @@ router.get('/me/dashboard', requireUser, async (req, res) => {
   if (u.role === 'donor') {
     const donor = await donorOf(u.id);
     out.donor = donor;
-    out.donations = donor ? await db.all('SELECT date FROM donations WHERE donor_id = ? ORDER BY date DESC', donor.id) : [];
+    out.donations = donor ? await db.all(`SELECT d.date, u.name AS verified_by FROM donations d
+      LEFT JOIN users u ON u.id = d.verified_by WHERE d.donor_id = ? ORDER BY d.date DESC`, donor.id) : [];
+    out.appointments = donor ? await db.all(`SELECT a.id, a.date, a.status, u.name AS org_name, o.city, o.address
+      FROM appointments a JOIN users u ON u.id = a.org_id JOIN organizations o ON o.user_id = a.org_id
+      WHERE a.donor_id = ? ORDER BY a.date DESC`, donor.id) : [];
     if (donor) {
       // Open requests in my city whose patient can receive my blood group
       const groups = Object.keys(v.COMPAT).filter((g) => v.COMPAT[g].includes(donor.blood_group));
       out.incoming = await db.all(`
-        SELECT r.id, r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, r.created_at, s.status AS my_response
+        SELECT r.id, r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, r.units, r.urgency, r.verification, r.created_at, s.status AS my_response
         FROM requests r LEFT JOIN responses s ON s.request_id = r.id AND s.donor_id = ?
-        WHERE r.fulfilled = 0 AND r.cancelled = 0 AND r.city = ? AND r.blood_group IN (${groups.map(() => '?').join(',')})
+        WHERE r.fulfilled = 0 AND r.cancelled = 0 AND r.verification != 'rejected' AND r.city = ? AND r.blood_group IN (${groups.map(() => '?').join(',')})
         ORDER BY r.id DESC`, donor.id, donor.city, ...groups);
       out.responses = await db.all(`
         SELECT s.status, s.updated_at, r.id, r.patient, r.blood_group, r.city, r.hospital, r.fulfilled, r.cancelled
@@ -270,6 +297,16 @@ router.get('/me/dashboard', requireUser, async (req, res) => {
       const list = answers.filter((a) => a.request_id === r.id).map(({ request_id, ...a }) => a);
       return { ...r, accepted: list.filter((a) => a.status === 'accepted'), declined: list.filter((a) => a.status === 'declined').length };
     });
+    // Saved donors with their CURRENT status; the phone number is only given while they can donate
+    const saved = await db.all(`SELECT d.id, d.name, d.blood_group, d.city, d.phone, d.available,
+        CASE WHEN ${ELIGIBLE} THEN 1 ELSE 0 END AS eligible, date(d.last_donation, '+90 days') AS next_date,
+        CASE WHEN d.user_id IN (SELECT id FROM users WHERE status = 'suspended') THEN 1 ELSE 0 END AS suspended
+      FROM saved_donors s JOIN donors d ON d.id = s.donor_id WHERE s.user_id = ? ORDER BY s.created_at DESC`, u.id);
+    out.saved = saved.map((d) => {
+      const contactable = d.available && d.eligible && !d.suspended;
+      return { ...d, contactable: !!contactable, phone: contactable ? d.phone : undefined };
+    });
+    out.searches = await db.all('SELECT id, blood_group, city, compatible, created_at FROM search_history WHERE user_id = ? ORDER BY id DESC LIMIT 15', u.id);
   }
   res.json(out);
 });

@@ -11,6 +11,7 @@
 //   - group()     one of the 8 blood groups      city()  must be from the city list
 //   - pastDate()  a real date, not in the future, not before 1950
 //   - id()        positive whole numbers only
+//   - text(), oneOf(), int(), groups(), futureDate(), futureDateTime() for the newer forms
 //   - GROUPS, COMPAT (who can give blood to whom), CITIES
 // Each check returns the cleaned value or throws an Invalid error that becomes a 400 message.
 // The server never trusts the browser: everything is checked here again.
@@ -151,7 +152,50 @@ function id(v, label = 'id') {
   return Number(s);
 }
 
+// ---------- rules for the newer features (campaigns, hospitals, requests) ----------
+// Plain text of a set length, no < > (stops HTML being saved)
+function text(v, min, max, label) {
+  const s = clean(v);
+  if (s.length < min || s.length > max) fail(`${label} must be ${min}-${max} characters.`);
+  if (/[<>]/.test(s)) fail(`${label} cannot contain < or >.`);
+  return s;
+}
+// One choice from a fixed list
+function oneOf(v, list, label) {
+  if (!list.includes(v)) fail(`Please choose a valid ${label}.`);
+  return v;
+}
+// Whole number between min and max (units of blood, inventory)
+function int(v, min, max, label) {
+  const n = Number(v);
+  if (v === '' || v === null || !Number.isInteger(n) || n < min || n > max) fail(`${label} must be a whole number from ${min} to ${max}.`);
+  return n;
+}
+// A list of blood groups, e.g. ['O-', 'A+'] (at least one)
+function groups(v) {
+  const list = Array.isArray(v) ? [...new Set(v)] : [];
+  if (!list.length || list.some((g) => !GROUPS.includes(g))) fail('Choose at least one valid blood group.');
+  return list;
+}
+// A date (YYYY-MM-DD) from today up to one year ahead (appointments)
+function futureDate(v, today, label = 'Date') {
+  if (typeof v !== 'string' || !isRealDate(v)) fail(`${label} is not a valid date.`);
+  const max = new Date(Date.parse(today) + 366 * 864e5).toISOString().slice(0, 10);
+  if (v < today) fail(`${label} cannot be in the past.`);
+  if (v > max) fail(`${label} must be within one year.`);
+  return v;
+}
+// Date and time like 2027-01-15T09:30 (campaigns), not in the past, within two years
+function futureDateTime(v, label = 'Date and time') {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) fail(`${label} is not valid.`);
+  const t = Date.parse(v);
+  if (t < Date.now() - 864e5) fail(`${label} cannot be in the past.`);
+  if (t > Date.now() + 2 * 365 * 864e5) fail(`${label} must be within two years.`);
+  return v;
+}
+
 module.exports = {
   Invalid, fail, GROUPS, COMPAT, CITIES, MOBILE_PREFIXES, clean,
   name, patient, hospital, note, phone, email, password, group, city, pastDate, id,
+  text, oneOf, int, groups, futureDate, futureDateTime,
 };

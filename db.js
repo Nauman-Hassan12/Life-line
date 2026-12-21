@@ -7,15 +7,19 @@
 //       db.run(sql, ...values)  -> insert/update db.exec(sql)          -> several statements
 //   - transaction(work): runs several statements so that all succeed or none do
 //   - The tables: users, donors, requests, donations, responses (accept/decline),
-//     notifications, reports, outbox (emails), settings
+//     notifications, reports, outbox (emails), settings, and for the newer features: organizations,
+//     inventory, appointments, request_events (timeline), saved_donors, search_history, campaigns,
+//     campaign_signups, audit_log. Rebuilds the users table once so the 'hospital' role is allowed
 //   - Upgrades older databases (adds new columns) without losing or duplicating data
 //   - Adds the demo data and the demo accounts on a new database:
 //       donor     ahmed@lifeline.test     / Demo@1234
 //       requester requester@lifeline.test / Demo@1234
+//       hospital  hospital@lifeline.test  / Demo@1234 (Shifa International Hospital, approved, with stock + a campaign)
 //       admin     admin@lifeline.test     / Admin@12345 (only on your own computer)
 //   - Creates the admin from ADMIN_EMAIL / ADMIN_PASSWORD (the only way to get an admin online)
 //   - Shared helpers: ELIGIBLE / SEARCHABLE (the 90-day rule in SQL), today(), recordDonation(),
-//     notify() (dashboard notifications), sendEmail() (saves the email in the outbox table)
+//     notify() (dashboard notifications), sendEmail() (saves the email in the outbox table),
+//     logEvent() (request timeline) and audit() (admin audit log)
 //   - ready(): every request waits for the database to be set up first (retries if it fails)
 const path = require('path');
 const crypto = require('crypto');
@@ -90,6 +94,23 @@ async function transaction(work) {
 }
 
 // ---------- tables ----------
+// role 'hospital' = hospital or blood bank account (details in the organizations table)
+const usersTable = (name) => `CREATE TABLE IF NOT EXISTS ${name} (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,      -- the unique account ID
+    name           TEXT NOT NULL CHECK (length(name) BETWEEN 3 AND 60),
+    email          TEXT NOT NULL UNIQUE CHECK (length(email) <= 254),
+    phone          TEXT UNIQUE,                            -- 0300-1234567 (admins may have none)
+    password_hash  TEXT NOT NULL,                          -- bcrypt hash, never the password
+    role           TEXT NOT NULL CHECK (role IN ('donor', 'requester', 'hospital', 'admin')),
+    status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
+    email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
+    reviewed       INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
+    token_version  INTEGER NOT NULL DEFAULT 0,             -- +1 logs the user out everywhere
+    verify_hash    TEXT,                                   -- sha256 of the email verification code
+    reset_hash     TEXT,                                   -- sha256 of the password reset code
+    reset_expires  TEXT,
+    created_at     TEXT DEFAULT CURRENT_TIMESTAMP
+  );`;
 const SCHEMA = `
   CREATE TABLE IF NOT EXISTS donors (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -111,22 +132,7 @@ const SCHEMA = `
     fulfilled   INTEGER DEFAULT 0,            -- 0 = still needed, 1 = done
     created_at  TEXT DEFAULT CURRENT_TIMESTAMP
   );
-  CREATE TABLE IF NOT EXISTS users (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,      -- the unique account ID
-    name           TEXT NOT NULL CHECK (length(name) BETWEEN 3 AND 60),
-    email          TEXT NOT NULL UNIQUE CHECK (length(email) <= 254),
-    phone          TEXT UNIQUE,                            -- 0300-1234567 (admins may have none)
-    password_hash  TEXT NOT NULL,                          -- bcrypt hash, never the password
-    role           TEXT NOT NULL CHECK (role IN ('donor', 'requester', 'admin')),
-    status         TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'suspended')),
-    email_verified INTEGER NOT NULL DEFAULT 0 CHECK (email_verified IN (0, 1)),
-    reviewed       INTEGER NOT NULL DEFAULT 0 CHECK (reviewed IN (0, 1)),
-    token_version  INTEGER NOT NULL DEFAULT 0,             -- +1 logs the user out everywhere
-    verify_hash    TEXT,                                   -- sha256 of the email verification code
-    reset_hash     TEXT,                                   -- sha256 of the password reset code
-    reset_expires  TEXT,
-    created_at     TEXT DEFAULT CURRENT_TIMESTAMP
-  );
+  ${usersTable('users')}
   CREATE TABLE IF NOT EXISTS donations (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     donor_id   INTEGER NOT NULL REFERENCES donors(id) ON DELETE CASCADE,
@@ -166,12 +172,97 @@ const SCHEMA = `
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
   CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+
+  -- hospital / blood bank details (one row per hospital account); admins approve them
+  CREATE TABLE IF NOT EXISTS organizations (
+    user_id    INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    type       TEXT NOT NULL CHECK (type IN ('hospital', 'blood_bank')),
+    city       TEXT NOT NULL,
+    address    TEXT NOT NULL,
+    approved   INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS inventory (                   -- blood units a hospital has in stock
+    org_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    blood_group TEXT NOT NULL,
+    units       INTEGER NOT NULL DEFAULT 0 CHECK (units BETWEEN 0 AND 10000),
+    updated_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (org_id, blood_group)
+  );
+  CREATE TABLE IF NOT EXISTS appointments (                -- donor books a donation at a hospital
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    donor_id   INTEGER NOT NULL REFERENCES donors(id) ON DELETE CASCADE,
+    org_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    date       TEXT NOT NULL,
+    status     TEXT NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'completed', 'cancelled', 'missed')),
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS request_events (              -- activity timeline (written only by the server)
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    request_id INTEGER NOT NULL REFERENCES requests(id) ON DELETE CASCADE,
+    actor_id   INTEGER REFERENCES users(id),
+    event      TEXT NOT NULL,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS saved_donors (                -- a requester's favourite donors
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    donor_id   INTEGER NOT NULL REFERENCES donors(id) ON DELETE CASCADE,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, donor_id)                        -- no duplicates
+  );
+  CREATE TABLE IF NOT EXISTS search_history (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    blood_group TEXT NOT NULL,
+    city        TEXT NOT NULL,
+    compatible  INTEGER NOT NULL DEFAULT 0,
+    created_at  TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS campaigns (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    organizer_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    title        TEXT NOT NULL,
+    description  TEXT NOT NULL,
+    groups       TEXT NOT NULL,                           -- e.g. "O-,O+,B+"
+    starts_at    TEXT NOT NULL,                           -- e.g. 2027-01-15T09:30
+    venue        TEXT NOT NULL,
+    city         TEXT NOT NULL,
+    contact      TEXT NOT NULL,
+    instructions TEXT NOT NULL,
+    removed      INTEGER NOT NULL DEFAULT 0,              -- 1 = taken down by an admin
+    created_at   TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS campaign_signups (            -- donors interested in a campaign
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id) ON DELETE CASCADE,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at  TEXT DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (campaign_id, user_id)
+  );
+  CREATE TABLE IF NOT EXISTS audit_log (                   -- admin and hospital actions
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    actor_id   INTEGER REFERENCES users(id),
+    action     TEXT NOT NULL,
+    details    TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
 `;
 
 // Columns added after the first version: older databases get them added once
 const NEW_COLUMNS = {
-  requests: { fulfilled_at: 'TEXT', user_id: 'INTEGER REFERENCES users(id)', cancelled: 'INTEGER NOT NULL DEFAULT 0' },
-  donors: { user_id: 'INTEGER REFERENCES users(id)', available: 'INTEGER NOT NULL DEFAULT 1' },   // available: donor can pause
+  requests: {
+    fulfilled_at: 'TEXT', user_id: 'INTEGER REFERENCES users(id)', cancelled: 'INTEGER NOT NULL DEFAULT 0',
+    // checked by an admin; separate from fulfilled / cancelled
+    verification: "TEXT NOT NULL DEFAULT 'pending' CHECK (verification IN ('pending', 'verified', 'rejected'))",
+    verify_note: 'TEXT', support_info: 'TEXT',
+    units: 'INTEGER NOT NULL DEFAULT 1',
+    urgency: "TEXT NOT NULL DEFAULT 'urgent' CHECK (urgency IN ('critical', 'urgent', 'normal'))",
+  },
+  donors: {
+    user_id: 'INTEGER REFERENCES users(id)', available: 'INTEGER NOT NULL DEFAULT 1',   // available: donor can pause
+    reminders: 'INTEGER NOT NULL DEFAULT 1', remind_days: 'INTEGER NOT NULL DEFAULT 7', // eligibility reminders
+    reminded_for: 'TEXT',                                                               // date already reminded about
+  },
+  donations: { verified_by: 'INTEGER REFERENCES users(id)' },   // hospital that confirmed it (empty = self-reported)
 };
 
 // ---------- shared helpers ----------
@@ -196,6 +287,15 @@ async function recordDonation(donorId, date, q = db) {
   await q.run('UPDATE donors SET last_donation = (SELECT MAX(date) FROM donations WHERE donor_id = ?) WHERE id = ?', donorId, donorId);
 }
 
+// Activity timeline of a request. Only the server writes these; there is no route to edit or delete them.
+async function logEvent(requestId, actorId, event, q = db) {
+  await q.run('INSERT INTO request_events (request_id, actor_id, event) VALUES (?, ?, ?)', requestId, actorId || null, event);
+}
+// Audit log of admin and hospital actions
+async function audit(actorId, action, details = '', q = db) {
+  await q.run('INSERT INTO audit_log (actor_id, action, details) VALUES (?, ?, ?)', actorId, action, details);
+}
+
 async function notify(userId, message, q = db) {
   if (userId) await q.run('INSERT INTO notifications (user_id, message) VALUES (?, ?)', userId, message);
 }
@@ -216,6 +316,15 @@ const createUser = async (q, { name, email, phone, password, role }) => (await q
 let sessionSecret = '';
 
 async function setUp() {
+  // Older databases: the users table must also allow the 'hospital' role. SQLite cannot change a CHECK rule,
+  // so the table is copied into a new one (same ids and data), then swapped in.
+  const usersSql = (await db.get(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'users'`))?.sql;
+  if (usersSql && !usersSql.includes("'hospital'")) {
+    await db.exec(`PRAGMA foreign_keys = OFF; BEGIN;
+      DROP TABLE IF EXISTS users_new; ${usersTable('users_new')}
+      INSERT INTO users_new SELECT * FROM users; DROP TABLE users; ALTER TABLE users_new RENAME TO users;
+      COMMIT; PRAGMA foreign_keys = ON;`);
+  }
   await db.exec(SCHEMA);
   for (const [table, columns] of Object.entries(NEW_COLUMNS)) {
     const have = (await db.all(`PRAGMA table_info(${table})`)).map((c) => c.name);
@@ -239,6 +348,11 @@ async function setUp() {
     await q.run(`INSERT OR IGNORE INTO donations (donor_id, date)
                  SELECT id, last_donation FROM donors WHERE last_donation IS NOT NULL AND last_donation != ''`);
 
+    // Every request gets its first timeline entry (older requests too, only once)
+    await q.run(`INSERT INTO request_events (request_id, actor_id, event, created_at)
+                 SELECT id, user_id, 'Request posted', created_at FROM requests
+                 WHERE id NOT IN (SELECT request_id FROM request_events)`);
+
     if ((await q.get('SELECT COUNT(*) AS n FROM users')).n === 0) {
       // Demo donor: takes over the existing "Ahmed Raza" donor record (no duplicate donor is created)
       const ahmed = DONORS[0];
@@ -251,6 +365,20 @@ async function setUp() {
       if (!process.env.VERCEL && !process.env.ADMIN_EMAIL) {
         await createUser(q, { name: 'LifeLine Admin', email: 'admin@lifeline.test', phone: null, password: 'Admin@12345', role: 'admin' });
       }
+    }
+
+    // Demo hospital (approved) with stock and one upcoming campaign, whenever the demo accounts exist
+    if (await q.get(`SELECT id FROM users WHERE email = 'ahmed@lifeline.test'`) &&
+        !(await q.get(`SELECT id FROM users WHERE email = 'hospital@lifeline.test'`))) {
+      const hid = await createUser(q, { name: 'Shifa International Hospital', email: 'hospital@lifeline.test', phone: '0300-5550001', password: DEMO_PASSWORD, role: 'hospital' });
+      await q.run(`INSERT INTO organizations (user_id, type, city, address, approved) VALUES (?, 'hospital', 'Islamabad', 'H-8/4, Pitras Bukhari Road', 1)`, hid);
+      const stock = { 'A+': 12, 'A-': 3, 'B+': 15, 'B-': 2, 'AB+': 6, 'AB-': 1, 'O+': 18, 'O-': 4 };
+      for (const [g, n] of Object.entries(stock)) await q.run('INSERT INTO inventory (org_id, blood_group, units) VALUES (?, ?, ?)', hid, g, n);
+      const when = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10) + 'T09:00';
+      await q.run(`INSERT INTO campaigns (organizer_id, title, description, groups, starts_at, venue, city, contact, instructions)
+        VALUES (?, 'Winter Blood Drive', 'Blood stocks drop every winter. Help us refill them for thalassemia and surgery patients.',
+        'O-,O+,B+,A+', ?, 'Shifa International Hospital, main hall', 'Islamabad', '0300-5550001',
+        'Eat a light meal, bring your CNIC and drink plenty of water before you come.')`, hid, when);
     }
 
     // Admin from environment variables: the only way to get admin rights on a deployed site
@@ -301,5 +429,5 @@ ready().catch(() => {});                                          // start strai
 
 module.exports = {
   db, DB_FILE, ready, ELIGIBLE, SEARCHABLE, DEMO_PASSWORD, getSessionSecret: () => sessionSecret,
-  today, sha256, randomCode, recordDonation, notify, sendEmail, transaction,
+  today, sha256, randomCode, recordDonation, notify, sendEmail, transaction, logEvent, audit,
 };

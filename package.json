@@ -5,7 +5,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning server.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/api.test.js test/auth.test.js"
+    "test": "node --disable-warning=ExperimentalWarning --test test/api.test.js test/auth.test.js test/features.test.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",

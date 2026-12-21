@@ -20,9 +20,11 @@ Port 3000 busy? Run with another port: `set PORT=3001 && npm start` (Windows) or
 |---|---|---|
 | Donor (Ahmed Raza, Islamabad) | ahmed@lifeline.test | Demo@1234 |
 | Requester (owns the PIMS request) | requester@lifeline.test | Demo@1234 |
+| Hospital (Shifa International, approved) | hospital@lifeline.test | Demo@1234 |
 | Admin (local only) | admin@lifeline.test | Admin@12345 |
 
-Anyone can also sign up as a **donor** or a **requester**. Nobody can sign up as admin:
+Anyone can also sign up as a **donor**, a **requester** or a **hospital / blood bank** (an admin must approve
+hospitals before they can manage stock or campaigns). Nobody can sign up as admin:
 the admin account is created only by the server (see Deploy below).
 
 ## Deploy on Vercel
@@ -42,14 +44,17 @@ Without Turso the app still runs on Vercel, but on a temporary database that res
 
 ## Run the tests
     npm test
-33 automated tests (node:test, temporary database, blood.db is never touched):
+45 automated tests (node:test, temporary database, blood.db is never touched):
 - test/api.test.js: search, the 90-day rule, compatible groups, requests (post, edit, cancel, fulfil), input checks.
 - test/auth.test.js: sign up, password hashing, login errors, rate limiting, cookies, roles,
   ownership, forged sessions, password change/reset, email verification, admin tools.
+- test/features.test.js: verification, timeline, saved donors, search history, sharing, certificate, reminders,
+  hospital approval, stock, appointments (verified donations), campaigns, audit log, and the role
+  permission matrix (changing ids, calling other roles' routes, registering as admin).
 
 ## How it opens
 Visitors see only **Log in** and **Sign up**. After login each person lands on the dashboard for their role
-(donor, requester or admin), and the Find blood, Requests and All donors tabs appear.
+(donor, requester, hospital or admin), and the Find blood, Requests, All donors and Campaigns tabs appear.
 Donor and request lists need a login on the server too, because they contain phone numbers.
 If a session ends (logged out elsewhere, password changed, suspended) the page goes back to the login screen.
 
@@ -63,13 +68,28 @@ If a session ends (logged out elsewhere, password changed, suspended) the page g
 - Dashboard: eligibility (next date you can donate), availability on/off, record a donation, donation history.
 - Requests that match your group in your city: accept or decline (only if you are eligible and compatible).
 - Notifications when a matching request is posted.
+- Eligibility reminder before the next donation date (on/off, 3/7/14 days before; sent once; not medical advice).
+- Book a donation at an approved hospital; donations confirmed by the hospital show "✔ verified by …".
+- Printable donor registration certificate (donor ID, group, registration date; not a medical certificate).
+- Register interest in campaigns (blood drives).
 
 **Requester account**
 - Post, edit, cancel and mark requests fulfilled (only your own).
 - See which donors accepted, with their phone numbers, and get notified when someone accepts.
+- Units and urgency (critical / urgent / normal) on every request; add supporting details for the admin.
+- Verification badge (Pending / ✔ Verified / Rejected with the admin's reason); rejected requests leave the board.
+- Read-only request timeline (posted, donors alerted, accepted, verified, fulfilled …).
+- Share a request: fresh text with the request ID and latest status, Copy / WhatsApp / phone share sheet.
+- Saved donors (numbers shown only while the donor can donate) and private recent searches (search again / clear).
+
+**Hospital / blood bank account**
+- Organization profile, blood stock per group (low stock in red), donor appointments
+  ("Donation done" records a verified donation), create and manage campaigns and their registrations.
 
 **Admin account**
 - Totals, all users (suspend / reactivate, mark reviewed), all requests, reports from users, and the email outbox.
+- Verify / reject requests, approve hospitals, remove campaigns, analytics (by group / city), audit log,
+  "Download report (CSV)".
 
 **Account tools**: edit profile, change password (logs out other devices), forgot / reset password,
 email verification, report a fake donor or request.
@@ -100,7 +120,9 @@ The server never trusts the role, user id or owner sent by the browser: it reads
   and printed in the terminal. After sign up the page shows the verify link directly.
 
 ## Database tables
-users, donors, requests, donations, responses (donor accept/decline), notifications, reports, outbox, settings.
+users, donors, requests, donations, responses (donor accept/decline), notifications, reports, outbox, settings,
+organizations, inventory, appointments, request_events (timeline), saved_donors, search_history, campaigns,
+campaign_signups, audit_log.
 Constraints: unique email, unique phone, unique (donor, date) donation, unique (request, donor) response,
 CHECK rules on roles, statuses and blood groups, foreign keys on.
 Old databases are upgraded automatically (new columns added, old last-donation dates copied into donations, no duplicates).
@@ -110,6 +132,8 @@ A donor who registered before accounts existed can sign up with the same phone n
 - server.js         -> app setup, public routes (donors, requests, stats), error handler
 - account.js        -> sign up / login / logout / password / verification + dashboard routes
 - admin.js          -> admin-only routes
+- features.js       -> saved donors, search history, timeline, share, certificate, reminders
+- hospital.js       -> hospitals / blood banks, stock, appointments, campaigns
 - auth.js           -> password hashing, signed session cookie, requireUser / requireRole, rate limiter
 - validate.js       -> every input rule, shared by all routes
 - db.js             -> database connection (blood.db or Turso), tables, upgrades, demo data and accounts
@@ -117,6 +141,7 @@ A donor who registered before accounts existed can sign up with the same phone n
 - public/index.html -> page structure
 - public/script.js  -> search, requests, all donors
 - public/account.js -> sign up, login, dashboards
+- public/features.js -> the newer features (share, timeline, hospital dashboard, campaigns, admin tabs)
 - public/style.css  -> design
 - test/             -> automated tests
 
@@ -134,6 +159,14 @@ A donor who registered before accounts existed can sign up with the same phone n
 | PUT | /api/requests/:id, /cancel, /fulfill, /reopen | owner or admin |
 | POST | /api/reports | logged in |
 | GET/PUT | /api/admin/overview, /users/:id/status, /users/:id/review, /reports/:id | admin |
+| PUT | /api/admin/requests/:id/verify, /api/admin/orgs/:id/approve | admin |
+| GET | /api/requests/:id/timeline | owner or admin |
+| GET | /api/requests/:id/share | logged in |
+| PUT | /api/requests/:id/support | requester (owner) |
+| POST/DELETE | /api/me/saved, /api/me/saved/:donorId; DELETE /api/me/searches | requester |
+| GET/PUT | /api/me/certificate, /api/me/reminders; POST /api/appointments, PUT /api/appointments/:id/cancel | donor |
+| GET/PUT | /api/org/dashboard, /api/org/profile, /api/org/inventory, /api/org/appointments/:id | hospital (approved) |
+| GET/POST | /api/campaigns, /api/campaigns/:id/signup, /withdraw (donor), /signups, /remove (organizer or admin) | logged in |
 
 ## Likely viva questions
 Q: Why hash passwords?  A: If the database leaks, nobody can read the passwords. bcrypt is slow and salted on purpose.
