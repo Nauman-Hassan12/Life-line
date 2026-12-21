@@ -1,3 +1,8 @@
+// FILE: test/helpers.js  -  shared tools for the tests
+// ---------------------------------------------------
+// What this file contains: starts the app on a temporary database, client() (a pretend browser
+// that keeps its own login cookie), ready-made sign-up and request forms, signUp(), logIn() and admin().
+//
 // Starts the app on a temporary database (blood.db is never touched) and gives each test
 // "user" its own cookie jar, like separate browsers.
 const fs = require('fs');

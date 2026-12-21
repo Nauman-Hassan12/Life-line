@@ -1,8 +1,16 @@
-// ===== LOGIN SESSIONS, ROLES AND RATE LIMITS =====
-// After login the browser gets an HttpOnly cookie holding a signed token:
-//   userId.tokenVersion.expiry.emailCheck.signature
-// The signature (HMAC-SHA256 with a server secret) means nobody can change the user id inside it.
-// JavaScript in the page cannot read the cookie, so an XSS bug could not steal it.
+// FILE: auth.js  -  login sessions, passwords, roles and rate limits
+// -----------------------------------------------------------------
+// What this file contains:
+//   - hashPassword / checkPassword: passwords are stored as bcrypt hashes, never as text
+//   - startSession: after "Log in" or "Create account" the browser gets an HttpOnly cookie:
+//         userId.tokenVersion.expiry.emailCheck.signature
+//     The signature (HMAC-SHA256 with a secret key) means nobody can edit the cookie.
+//   - endSession: used by the "Log out" button
+//   - loadUser: runs on every API call and finds the logged-in user from the cookie
+//   - requireUser: route needs a login (otherwise 401)
+//   - requireRole('donor' | 'requester' | 'admin'): route needs that role (otherwise 403)
+//   - limit(): rate limiting, e.g. at most 10 login tries per 15 minutes (otherwise 429)
+//   - publicUser: what the page may see about a user (never the password hash)
 
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');

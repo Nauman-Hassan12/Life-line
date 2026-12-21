@@ -1,6 +1,19 @@
-// ===== INPUT RULES (used by every API route) =====
-// Each check returns the cleaned value or throws an Invalid error.
-// The server never trusts the browser: every value is checked here again.
+// FILE: validate.js  -  every input rule (used by all the API routes)
+// --------------------------------------------------------------------
+// What this file contains:
+//   - name()      3-60 letters, single spaces, hyphen or apostrophe, no numbers
+//   - patient()   patient name (also allows dots and brackets)
+//   - hospital()  3-80 characters        note()  up to 160 characters, no < >
+//   - phone()     Pakistani mobile: 03XX-XXXXXXX or +92 3XX XXXXXXX, real network code,
+//                 saved as 0300-1234567, with a clear message for each mistake
+//   - email()     valid format, saved in lowercase
+//   - password()  8-64 characters with upper case, lower case, number and symbol; confirm must match
+//   - group()     one of the 8 blood groups      city()  must be from the city list
+//   - pastDate()  a real date, not in the future, not before 1950
+//   - id()        positive whole numbers only
+//   - GROUPS, COMPAT (who can give blood to whom), CITIES
+// Each check returns the cleaned value or throws an Invalid error that becomes a 400 message.
+// The server never trusts the browser: everything is checked here again.
 
 const { CITIES } = require('./seed');
 

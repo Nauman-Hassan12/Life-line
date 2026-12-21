@@ -1,4 +1,14 @@
-// ===== ADMINISTRATOR ROUTES (all need an admin account) =====
+// FILE: admin.js  -  admin panel routes (every route here needs an admin account)
+// -------------------------------------------------------------------------------
+// What this file contains:
+//   - GET /api/admin/overview -> everything the admin dashboard shows: statistics,
+//     the Users / Requests / Reports / Email outbox tabs
+//   - PUT /api/admin/users/:id/status -> "Suspend" / "Re-activate" buttons in the Users tab
+//     (suspending also logs that user out everywhere)
+//   - PUT /api/admin/users/:id/review -> "Mark reviewed" button in the Users tab
+//   - PUT /api/admin/reports/:id      -> "Resolve" / "Reopen" buttons in the Reports tab
+// Admin rights are never given through the website, only by the server (see db.js).
+//
 // Admin rights are never given through the website: only by db.js (ADMIN_EMAIL / ADMIN_PASSWORD).
 const express = require('express');
 const { db, ELIGIBLE, notify } = require('./db');

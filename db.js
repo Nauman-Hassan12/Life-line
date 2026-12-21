@@ -1,9 +1,22 @@
-// ===== DATABASE: tables, safe upgrades, demo data and shared queries =====
-// Two places the same SQLite database can live:
-//   - on your computer: the file blood.db (node:sqlite, built into Node)
-//   - online (Vercel):  a Turso database (hosted SQLite), when TURSO_DATABASE_URL is set.
-//     Every copy of the app on Vercel then shares the same data, so accounts are never lost.
-// Both are used through the same four async functions: db.get, db.all, db.run, db.exec.
+// FILE: db.js  -  everything about the database
+// ---------------------------------------------
+// What this file contains:
+//   - Connection: uses the blood.db file on your computer, or a Turso database (hosted SQLite)
+//     when TURSO_DATABASE_URL is set (on Vercel). Both are used the same way:
+//       db.get(sql, ...values)  -> one row       db.all(sql, ...values) -> all rows
+//       db.run(sql, ...values)  -> insert/update db.exec(sql)          -> several statements
+//   - transaction(work): runs several statements so that all succeed or none do
+//   - The tables: users, donors, requests, donations, responses (accept/decline),
+//     notifications, reports, outbox (emails), settings
+//   - Upgrades older databases (adds new columns) without losing or duplicating data
+//   - Adds the demo data and the demo accounts on a new database:
+//       donor     ahmed@lifeline.test     / Demo@1234
+//       requester requester@lifeline.test / Demo@1234
+//       admin     admin@lifeline.test     / Admin@12345 (only on your own computer)
+//   - Creates the admin from ADMIN_EMAIL / ADMIN_PASSWORD (the only way to get an admin online)
+//   - Shared helpers: ELIGIBLE / SEARCHABLE (the 90-day rule in SQL), today(), recordDonation(),
+//     notify() (dashboard notifications), sendEmail() (saves the email in the outbox table)
+//   - ready(): every request waits for the database to be set up first (retries if it fails)
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');

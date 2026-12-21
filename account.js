@@ -1,4 +1,21 @@
-// ===== ACCOUNTS: register, login, passwords, email verification, dashboards =====
+// FILE: account.js  -  sign up, log in, passwords and dashboards (backend routes)
+// -----------------------------------------------------------------------------
+// What this file contains (each route and the button that uses it):
+//   - POST /api/auth/register  -> "Create account" button on the Sign up page (donor or requester)
+//   - POST /api/auth/login     -> "Log in" button
+//   - POST /api/auth/logout    -> "Log out" button in the top bar
+//   - GET  /api/auth/me        -> checks who is logged in when the page opens
+//   - POST /api/auth/verify    -> opening the "verify your email" link
+//   - POST /api/auth/resend-verification -> "Send the link again" button on the dashboard
+//   - POST /api/auth/forgot    -> "Send reset link" button (Forgot password?)
+//   - POST /api/auth/reset     -> "Save new password" button (from the reset link)
+//   - POST /api/auth/password  -> "Change password" form on the dashboard
+//   - PUT  /api/me/profile     -> "Edit profile" form on the dashboard
+//   - PUT  /api/me/availability -> donor's "Pause / Resume" availability button
+//   - POST /api/me/donations   -> donor's "Add donation" form
+//   - POST /api/requests/:id/respond -> donor's "I can donate" / "Decline" buttons
+//   - POST /api/me/notifications/read -> "Mark all read" button
+//   - GET  /api/me/dashboard   -> all data for the donor or requester dashboard
 const express = require('express');
 const { db, ELIGIBLE, today, sha256, randomCode, recordDonation, notify, sendEmail, transaction } = require('./db');
 const v = require('./validate');

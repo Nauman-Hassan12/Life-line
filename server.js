@@ -1,9 +1,28 @@
-// ===== LIFELINE - BLOOD DONOR FINDER - BACKEND =====
-// Express 5 = web server (errors in async routes go to the error handler by themselves)
-// Database = SQLite: the blood.db file locally, or Turso online (see db.js)
-//   db.js       tables, upgrades, demo data      validate.js  every input rule
-//   auth.js     login cookie, roles, rate limits account.js   register/login/dashboards
-//   admin.js    administrator routes             seed.js      city list + demo data
+// FILE: server.js  -  the main backend file (start the app with "npm start")
+// --------------------------------------------------------------------------
+// What this file contains:
+//   - Creates the Express 5 web server and serves the website from the public/ folder
+//   - Security checks run on every API call:
+//       * data that changes something must be sent as JSON (blocks fake forms from other sites)
+//       * reads the login cookie and finds the logged-in user (loadUser from auth.js)
+//   - Donor routes (logged-in users only, because they show phone numbers):
+//       GET  /api/donors              -> "Search donors" button on the Find blood page
+//       GET  /api/donors/all          -> the "All donors" page
+//       PUT  /api/donors/:id/donated  -> "Donated today" button (only that donor or an admin)
+//   - Request routes:
+//       GET  /api/requests                -> the "Requests" board (Open / Fulfilled buttons)
+//       POST /api/requests                -> "Post a request" button (requester accounts only)
+//       PUT  /api/requests/:id            -> "Edit" button on a request (owner or admin)
+//       PUT  /api/requests/:id/cancel     -> "Cancel" button
+//       PUT  /api/requests/:id/fulfill    -> "Mark fulfilled" button
+//       PUT  /api/requests/:id/reopen     -> "Reopen" button
+//   - POST /api/reports  -> "Report" button on a donor or request card
+//   - GET  /api/stats    -> the numbers at the top of the Find blood page
+//   - GET  /api/cities   -> the city list for every city dropdown
+//   - Connects account.js (sign up, login, dashboards) and admin.js (admin panel)
+//   - Error handler: every mistake becomes a clear JSON message, the server never crashes
+// Other files: db.js (database), auth.js (login cookie, roles), validate.js (input rules),
+//              account.js (accounts), admin.js (admin), seed.js (demo data)
 
 const express = require('express');
 const path = require('path');

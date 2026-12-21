@@ -1,3 +1,9 @@
+// FILE: test/api.test.js  -  automated tests for the main features (run with "npm test")
+// -------------------------------------------------------------------------------------
+// What this file contains: tests for the demo data and stats, searching donors, the 90-day rule,
+// compatible blood groups, phone number rules, bad input, the request board (post, edit, cancel,
+// fulfil, reopen) and the city list. Uses a temporary database, so blood.db is never touched.
+//
 // Tests for the original features (search, 90-day rule, compatibility, requests, stats),
 // now working with accounts. Run with "npm test".
 const { test, before, after } = require('node:test');

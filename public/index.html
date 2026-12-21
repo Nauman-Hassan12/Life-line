@@ -1,4 +1,24 @@
 <!DOCTYPE html>
+<!--
+FILE: public/index.html  -  the structure of every page (one HTML file, pages shown by tabs)
+--------------------------------------------------------------------------------------------
+What this file contains:
+  - Top bar: LifeLine logo, "My dashboard", "Find blood", "Requests", "All donors" links
+    (after login), the "who am I" chip, "Log in" / "Sign up" links (visitors) and the "Log out" button
+  - Find blood page: blood group buttons, City dropdown, "Also show compatible groups"
+    checkbox, "Search donors" button, donor list, "Who can give blood to whom?" chart
+  - Requests page: "Post a request" button, "Open" / "Fulfilled" buttons, request list
+  - All donors page: filter box and the list of every donor
+  - Sign up page: two big cards to choose "Donate blood" or "Request blood", name, phone, email, password,
+    confirm password, blood group, city, last donation date, "Create account" button
+  - Log in page: left = red story panel ("How LifeLine works" in 4 steps + live numbers),
+    right = email, password, "Log in" button, "Forgot password?" link, "Quick demo login"
+    buttons (Donor / Requester / Admin), "Send reset link" and "Save new password" forms
+  - Dashboard page: an empty box that public/account.js fills for the donor, requester or admin
+  - Pop-ups: the request form ("Save" / "Close") and the report form ("Send report" / "Cancel")
+  - Toast: the small message box at the bottom of the screen
+The logic is in script.js and account.js, the design in style.css.
+-->
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -19,6 +39,7 @@
     <a href="#donors" data-tab="donors" class="member" hidden>All donors</a>
     <a href="#login" data-tab="login" class="guest">Log in</a>
     <a href="#register" data-tab="register" class="guest">Sign up</a>
+    <span id="userChip" class="member user-chip" hidden></span>
     <button type="button" id="logoutBtn" class="member navbtn" hidden>Log out</button>
   </nav>
 </header>
@@ -88,12 +109,16 @@
 
 <!-- ============ TAB 4: SIGN UP (donor or requester) ============ -->
 <main data-view="register" hidden>
-  <div class="section-head"><h2>Create your account</h2></div>
-  <form id="donorForm" class="card form" novalidate>
+  <div class="auth-head center"><h2>Create your free account</h2><p class="muted">Choose what you want to do. It takes less than a minute.</p></div>
+  <form id="donorForm" class="card form signup" novalidate>
     <p class="label">I want to</p>
-    <div class="seg roles">
-      <label><input type="radio" name="role" value="donor" checked> Donate blood</label>
-      <label><input type="radio" name="role" value="requester"> Request blood</label>
+    <div class="role-cards">
+      <label class="role-card"><input type="radio" name="role" value="donor" checked>
+        <span class="role-icon donor">🩸</span><strong>Donate blood</strong>
+        <span>Get alerts when someone near you needs your blood group</span></label>
+      <label class="role-card"><input type="radio" name="role" value="requester">
+        <span class="role-icon requester">🏥</span><strong>Request blood</strong>
+        <span>Post a request and see which donors can help</span></label>
     </div>
     <div class="row">
       <div><label for="d_name">Full name</label><input id="d_name" required autocomplete="name" pattern="[A-Za-z]+([ '\-][A-Za-z]+)*" minlength="3" maxlength="60" title="3-60 letters (spaces, hyphens and apostrophes allowed, no numbers)"></div>
@@ -122,34 +147,52 @@
 </main>
 
 <!-- ============ TAB 5: LOG IN / FORGOT / RESET PASSWORD ============ -->
-<main data-view="login">
-  <div class="welcome">
+<main data-view="login" class="auth">
+  <section class="auth-story">
+    <span class="eyebrow">Blood donor network · Pakistan</span>
     <h1>Someone near you needs blood <em>right now.</em></h1>
-    <p>LifeLine connects blood donors with patients. Log in, or create a free account as a donor or as someone who needs blood.</p>
-  </div>
-  <div class="section-head"><h2 id="loginTitle">Log in</h2></div>
-  <form id="loginForm" class="card form narrow" novalidate>
+    <p>LifeLine connects people who need blood with donors in the same city, in minutes.</p>
+    <ol class="how">
+      <li><b>1</b><div><strong>A requester posts</strong><span>blood group, hospital and city</span></div></li>
+      <li><b>2</b><div><strong>Matching donors are alerted</strong><span>only compatible, eligible donors nearby</span></div></li>
+      <li><b>3</b><div><strong>A donor says "I can donate"</strong><span>the requester gets their number at once</span></div></li>
+      <li><b>4</b><div><strong>Blood is given, request fulfilled</strong><span>admins keep the network safe</span></div></li>
+    </ol>
+    <div class="mini-stats" id="publicStats"></div>
+  </section>
+  <section class="auth-box">
+  <div class="auth-head"><h2 id="loginTitle">Log in</h2><p class="muted">Welcome back! Use your email and password.</p></div>
+  <form id="loginForm" class="card form" novalidate>
     <label for="l_email">Email</label><input id="l_email" type="email" maxlength="254" required autocomplete="username">
     <label for="l_password">Password</label><input id="l_password" type="password" maxlength="64" required autocomplete="current-password">
     <p class="form-error" id="loginError" role="alert"></p>
     <button class="btn">Log in</button>
     <p class="hint center"><button type="button" class="link" id="showForgot">Forgot password?</button> · <a href="#register">Create an account</a></p>
-    <p class="hint center demo">Demo: <b>ahmed@lifeline.test</b> (donor) or <b>requester@lifeline.test</b>, password <b>Demo@1234</b></p>
+    <div class="demo-box">
+      <p>Quick demo login</p>
+      <div class="demo-buttons">
+        <button type="button" data-demo="donor"><span class="role-dot donor"></span>Donor</button>
+        <button type="button" data-demo="requester"><span class="role-dot requester"></span>Requester</button>
+        <button type="button" data-demo="admin"><span class="role-dot admin"></span>Admin</button>
+      </div>
+      <p class="small">Donor and requester demo accounts use password Demo@1234. Admin: Admin@12345 on your own computer, or your own admin login online.</p>
+    </div>
   </form>
-  <form id="forgotForm" class="card form narrow" novalidate hidden>
+  <form id="forgotForm" class="card form" novalidate hidden>
     <p>Enter your email and we will send you a link to choose a new password.</p>
     <label for="f_email">Email</label><input id="f_email" type="email" maxlength="254" required>
     <p class="form-error" id="forgotError" role="alert"></p>
     <button class="btn">Send reset link</button>
     <p class="hint center"><button type="button" class="link" data-back-login>Back to log in</button></p>
   </form>
-  <form id="resetForm" class="card form narrow" novalidate hidden>
+  <form id="resetForm" class="card form" novalidate hidden>
     <label for="n_password">New password</label><input id="n_password" type="password" required autocomplete="new-password" minlength="8" maxlength="64" data-strong>
     <label for="n_confirm">Confirm new password</label><input id="n_confirm" type="password" required maxlength="64" autocomplete="new-password" data-confirm="n_password">
     <p class="hint">At least 8 characters with an upper case letter, a lower case letter, a number and a symbol.</p>
     <p class="form-error" id="resetError" role="alert"></p>
     <button class="btn">Save new password</button>
   </form>
+  </section>
 </main>
 
 <!-- ============ TAB 6: MY ACCOUNT (donor, requester or admin dashboard) ============ -->

@@ -1,4 +1,11 @@
-// ===== DEMO DATA =====
+// FILE: seed.js  -  the city list and the demo data
+// -------------------------------------------------
+// What this file contains:
+//   - CITIES: the 12 cities shown in every city dropdown
+//   - DONORS: 42 demo donors, 3-4 in each city, all blood groups
+//   - REQUESTS: 8 demo blood requests (some open, some fulfilled)
+//   - seedStatements(): the SQL that db.js runs to add this data to an empty database
+//
 // Added only when the database is empty (first run, or after deleting blood.db).
 // 3-4 donors in every city. "ago" = days since their last donation (null = never donated).
 // Anyone who donated less than 90 days ago is hidden from search, so each city has a mix.

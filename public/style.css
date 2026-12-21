@@ -1,3 +1,19 @@
+/*
+FILE: public/style.css  -  the design of the whole website
+-----------------------------------------------------------
+What this file contains:
+  - Colours and fonts (the red LifeLine theme), the top bar and nav links
+  - Find blood page: big title, statistics, the search card and blood group buttons
+  - Cards: donor and request cards (styled like a blood bag label), badges, buttons
+    (red buttons, "ghost" buttons, small buttons, Call / WhatsApp buttons)
+  - Forms, pop-up dialogs, error messages, the toast message
+  - The compatibility chart and the All donors list
+  - Accounts: login page welcome, sign up role choice, dashboards, admin tables and tabs
+  - UI refresh (bottom of the file): login page panel, sign up role cards, dashboard banners in
+    the role colour, the "how it works" strip, request progress tracker, admin number tiles,
+    the green "Live" dot and the accepted-donor boxes with Call / WhatsApp
+  - Phone layout: everything fits on small screens (no sideways scrolling)
+*/
 :root{
   --bg:#F5F6F8; --ink:#1A1D26; --muted:#6B7280; --line:#E3E6EC;
   --red:#C8102E; --red-dark:#8E0B20; --red-soft:#FCE9EC; --green:#1B8A57; --green-soft:#E3F5EC;
@@ -195,3 +211,168 @@ table.data td.actions button{margin:0 4px 4px 0}
 .welcome p{color:#444a57;margin:12px auto 0;max-width:52ch}
 [data-view=login] .section-head{justify-content:center}
 .hint.demo{margin-top:10px;font-size:.85rem;word-break:break-word}
+
+/* =====================================================================
+   UI REFRESH: softer look, login page, role cards, dashboards, live view
+   (later rules override the earlier ones above)
+   ===================================================================== */
+:root{--shadow:0 1px 2px rgba(20,22,30,.04),0 6px 20px rgba(20,22,30,.06);--blue:#2F5BD3;--blue-soft:#EAF0FF;--amber:#B7791F;--amber-soft:#FFF4DE}
+body{background:radial-gradient(1200px 500px at 85% -10%,#FDECEF 0,transparent 60%),var(--bg);min-height:100vh}
+.top{background:rgba(255,255,255,.85);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px)}
+.card{box-shadow:var(--shadow);border-color:#EBEDF1}
+.btn{background:linear-gradient(135deg,#D7193A,#B00D28);box-shadow:0 6px 16px rgba(200,16,46,.22)}
+.btn:hover{background:linear-gradient(135deg,#C0122F,#8E0B20)}
+.btn.small,.btn.small:hover{color:#fff}                       /* fix: ".small" made the text grey */
+.btn.ghost{box-shadow:none}
+.btn.light{background:#fff;color:var(--red-dark);box-shadow:none}
+.btn.light:hover{background:#FFF1F3}
+.btn.outline{background:transparent;color:#fff;border:1.5px solid rgba(255,255,255,.7);box-shadow:none;text-decoration:none;display:inline-flex;align-items:center}
+.btn.outline:hover{background:rgba(255,255,255,.12)}
+a.btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
+.tag{box-shadow:var(--shadow);border-color:#EBEDF1;transition:transform .15s,box-shadow .15s}
+.tag:hover{transform:translateY(-2px);box-shadow:0 10px 28px rgba(20,22,30,.1)}
+.tag.flat:hover{transform:none;box-shadow:none}
+.actions button.quiet{border-color:transparent;background:none;color:var(--muted);font-weight:500;padding-left:6px;padding-right:6px}
+.actions button.quiet:hover{color:var(--red);border-color:transparent}
+.good{color:var(--green)!important;font-weight:700}
+
+/* who is logged in (top bar) */
+.user-chip{display:flex;align-items:center;gap:8px;padding:4px 12px 4px 4px;border-radius:99px;background:var(--bg);margin-left:6px}
+.user-chip span{display:flex;flex-direction:column;line-height:1.1;font-weight:700;font-size:.85rem}
+.user-chip small{font-weight:500;color:var(--muted);font-size:.7rem}
+.avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:#fff;font:800 .95rem 'Bricolage Grotesque',sans-serif;background:var(--red)}
+.avatar.requester{background:var(--blue)}
+.avatar.admin{background:var(--ink)}
+
+/* login page: story on the left, form on the right */
+main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:start;padding-top:44px}
+.auth-story{background:linear-gradient(150deg,#D7193A 0%,#9C0B24 70%,#6E0719 100%);color:#fff;border-radius:22px;padding:40px;box-shadow:0 20px 50px rgba(156,11,36,.25);position:relative;overflow:hidden}
+.auth-story::after{content:'';position:absolute;width:300px;height:300px;right:-90px;top:-90px;border-radius:50%;background:rgba(255,255,255,.08)}
+.auth-story h1{font-size:clamp(2rem,4vw,3rem);margin:12px 0}
+.auth-story h1 em{color:#FFD5DC}
+.auth-story>p{opacity:.9;max-width:44ch}
+.eyebrow{display:inline-block;font-size:.75rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:rgba(255,255,255,.15);padding:5px 12px;border-radius:99px}
+.how{list-style:none;padding:0;margin:26px 0;display:grid;gap:12px}
+.how li{display:flex;gap:14px;align-items:center;background:rgba(255,255,255,.1);border-radius:14px;padding:12px 14px}
+.how li b{min-width:34px;height:34px;border-radius:50%;background:#fff;color:var(--red);display:grid;place-items:center;font-family:'Bricolage Grotesque',sans-serif}
+.how li strong{display:block}
+.how li span{font-size:.85rem;opacity:.85}
+.mini-stats{display:flex;gap:28px;flex-wrap:wrap}
+.mini-stats div{display:flex;flex-direction:column}
+.mini-stats b{font:800 2rem 'Bricolage Grotesque',sans-serif;line-height:1}
+.mini-stats span{font-size:.8rem;opacity:.85}
+.auth-box{max-width:460px;width:100%;justify-self:center}
+.auth-head{margin:6px 0 16px}
+.auth-head h2{font-size:1.8rem}
+.auth-head.center{text-align:center}
+.demo-box{margin-top:22px;padding-top:18px;border-top:1px dashed var(--line);text-align:center}
+.demo-box>p:first-child{font-weight:700;font-size:.85rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.demo-buttons{display:flex;gap:8px;justify-content:center;margin:10px 0;flex-wrap:wrap}
+.demo-buttons button{display:flex;align-items:center;gap:8px;font:inherit;font-weight:700;font-size:.9rem;padding:9px 16px;border-radius:99px;border:1.5px solid var(--line);background:#fff;cursor:pointer;transition:all .15s}
+.demo-buttons button:hover{border-color:var(--ink);transform:translateY(-1px)}
+.role-dot{width:10px;height:10px;border-radius:50%;background:var(--red)}
+.role-dot.requester{background:var(--blue)}
+.role-dot.admin{background:var(--ink)}
+
+/* sign up: two big role cards */
+.form.signup{margin:0 auto;max-width:720px}
+.role-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:6px}
+.role-card{position:relative;display:flex;flex-direction:column;gap:4px;margin:0;padding:18px;border:2px solid var(--line);border-radius:16px;cursor:pointer;font-weight:400;transition:all .15s;background:#fff}
+.role-card input{position:absolute;opacity:0;pointer-events:none}
+.role-card strong{font-size:1.05rem}
+.role-card span:last-child{font-size:.85rem;color:var(--muted)}
+.role-icon{width:42px;height:42px;border-radius:12px;display:grid;place-items:center;font-size:1.3rem;background:var(--red-soft);margin-bottom:6px}
+.role-icon.requester{background:var(--blue-soft)}
+.role-card:hover{border-color:#CBD0DA}
+.role-card:has(input:checked){border-color:var(--red);background:#FFF7F8;box-shadow:0 0 0 4px var(--red-soft)}
+.role-card:has(input[value=requester]:checked){border-color:var(--blue);background:#F6F9FF;box-shadow:0 0 0 4px var(--blue-soft)}
+.role-card:has(input:focus-visible){outline:3px solid var(--red);outline-offset:2px}
+
+/* dashboard banner (colour depends on the role) */
+.banner{display:flex;justify-content:space-between;align-items:center;gap:24px;flex-wrap:wrap;color:#fff;border-radius:20px;padding:28px 30px;margin-bottom:18px;background:linear-gradient(135deg,#D7193A,#8E0B20);box-shadow:0 14px 36px rgba(142,11,32,.22)}
+.banner.requester{background:linear-gradient(135deg,#3A66DB,#1E3A8A);box-shadow:0 14px 36px rgba(30,58,138,.22)}
+.banner.admin{background:linear-gradient(135deg,#2A2F3D,#11131A);box-shadow:0 14px 36px rgba(17,19,26,.25)}
+.banner h2{font-size:clamp(1.5rem,3vw,2rem);margin:6px 0 4px}
+.banner p{opacity:.9;max-width:60ch}
+.banner-role{display:inline-flex;align-items:center;gap:10px;font-size:.75rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:rgba(255,255,255,.16);padding:5px 12px;border-radius:99px}
+.banner-actions{display:flex;gap:10px;flex-wrap:wrap}
+.banner-actions .btn{margin:0}
+.live{display:inline-flex;align-items:center;gap:6px;text-transform:none;letter-spacing:0;font-weight:500}
+.live::before{content:'';width:8px;height:8px;border-radius:50%;background:#5EF29A;box-shadow:0 0 0 0 rgba(94,242,154,.7);animation:pulse 2s infinite}
+@keyframes pulse{70%{box-shadow:0 0 0 8px rgba(94,242,154,0)}100%{box-shadow:0 0 0 0 rgba(94,242,154,0)}}
+
+/* how the roles connect */
+.flow{list-style:none;padding:0;margin:0 0 18px;display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
+.flow li{position:relative;display:flex;gap:10px;align-items:center;background:#fff;border:1px solid #EBEDF1;border-radius:14px;padding:12px;font-size:.85rem;font-weight:500;box-shadow:var(--shadow)}
+.flow li b{min-width:28px;height:28px;border-radius:50%;background:var(--bg);display:grid;place-items:center;font-size:.85rem}
+.flow li em{position:absolute;top:-9px;right:10px;font-style:normal;font-size:.68rem;font-weight:800;background:var(--ink);color:#fff;padding:2px 8px;border-radius:99px}
+.flow li.yours{border-color:var(--red);background:#FFF7F8}
+.flow li.yours b{background:var(--red);color:#fff}
+.flow li.admin-step{background:#F7F8FA}
+
+/* request progress: Posted -> Donor found -> Fulfilled */
+.steps{list-style:none;padding:0;margin:8px 0 4px;display:flex;align-items:center;flex-wrap:wrap;font-size:.72rem;font-weight:700;color:#9AA1AE}
+.steps li{display:flex;align-items:center;gap:5px;position:relative}
+.steps li::before{content:'';width:10px;height:10px;border-radius:50%;border:2px solid #C9CED8;background:#fff}
+.steps li+li{padding-left:26px}
+.steps li+li::after{content:'';position:absolute;left:5px;top:50%;width:16px;height:2px;background:#D5D9E1}
+.steps li.done{color:var(--green)}
+.steps li.done::before{background:var(--green);border-color:var(--green)}
+.steps li.done+li.done::after{background:var(--green)}
+
+/* admin number tiles */
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:12px}
+.tile{border-radius:14px;padding:14px 16px;background:var(--bg);display:flex;flex-direction:column}
+.tile b{font:800 1.9rem 'Bricolage Grotesque',sans-serif;line-height:1.1}
+.tile span{font-size:.8rem;color:var(--muted)}
+.tile.red{background:var(--red-soft)} .tile.red b{color:var(--red)}
+.tile.green{background:var(--green-soft)} .tile.green b{color:var(--green)}
+.tile.amber{background:var(--amber-soft)} .tile.amber b{color:var(--amber)}
+.tile.grey b{color:#7A8190}
+
+@media(max-width:980px){
+  main.auth{grid-template-columns:1fr}
+  .auth-story{padding:28px}
+  .flow{grid-template-columns:1fr 1fr}
+}
+@media(max-width:600px){
+  .role-cards{grid-template-columns:1fr}
+  .flow{grid-template-columns:1fr}
+  .banner{padding:22px}
+  .user-chip span{display:none}
+  .user-chip{padding:4px}
+}
+
+/* request cards: header on top, details full width below */
+.tag.req-card{flex-direction:column;gap:10px}
+.tag.req-card header{display:flex;gap:16px;align-items:center}
+.tag.req-card header .big{min-width:64px;height:64px}
+.tag .note{color:var(--ink);background:var(--bg);border-radius:10px;padding:8px 12px;font-size:.88rem}
+.badges{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0}
+.badges .badge{margin:0}
+.tag.flat{box-shadow:none;border:0}
+
+/* donors who said yes (requester dashboard) */
+.helpers{display:grid;gap:8px;margin:10px 0}
+.helper{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--green-soft);border-radius:12px;padding:10px 12px}
+.helper .avatar{width:40px;height:40px;background:var(--green);font-size:.85rem}
+.helper>div:nth-child(2){flex:1;min-width:140px;display:flex;flex-direction:column}
+.helper .actions{margin:0}
+
+/* "You" steps in the colour of the role */
+.flow.requester li.yours{border-color:var(--blue);background:#F6F9FF}
+.flow.requester li.yours b{background:var(--blue)}
+.flow.admin li.yours{border-color:var(--ink);background:#F4F5F7}
+.flow.admin li.yours b{background:var(--ink)}
+
+/* phones: login form first, role steps as one row you can swipe */
+@media(max-width:980px){
+  .auth-box{order:-1}
+  main.auth{gap:24px;padding-top:24px}
+}
+@media(max-width:600px){
+  .flow{display:flex;overflow-x:auto;padding:10px 2px 6px;scroll-snap-type:x mandatory}
+  .flow li{min-width:210px;scroll-snap-align:start}
+  .how li{padding:10px 12px}
+  .auth-story h1{font-size:1.8rem}
+}

@@ -1,4 +1,24 @@
-// ===== LIFELINE - BLOOD DONOR FINDER - FRONTEND LOGIC =====
+// FILE: public/script.js  -  frontend logic for the main pages (runs in the browser)
+// ---------------------------------------------------------------------------------
+// What this file contains:
+//   - Helpers used everywhere: api() (talks to the server), esc() (stops HTML injection),
+//     toast() (the small message at the bottom), busy() (disables a button while working),
+//     formOk() (checks a form before sending)
+//   - route(): switches pages by the address (#find, #requests ...). Visitors only get
+//     Log in / Sign up; logged-in users start on their dashboard
+//   - Find blood page:
+//       * blood group buttons (A+ ... O-), City dropdown, "Also show compatible groups" checkbox
+//       * "Search donors" button, the donor cards with "Call" and "WhatsApp" buttons,
+//         "Report" button, and "Donated today" (admin only)
+//       * the "Who can give blood to whom?" chart
+//   - Requests page:
+//       * "Open" / "Fulfilled" buttons, the request cards
+//       * "Find donors", "Share", "Edit", "Mark fulfilled", "Reopen", "Cancel", "Report" buttons
+//       * "Post a request" button and the request form (pop-up) with "Save" and "Close"
+//   - All donors page: the list of every donor and the filter box
+//   - Sign up page: "next donation date" hint under the last donation date
+//   - progressSteps(): the "Posted -> Donor found -> Fulfilled" tracker on request cards
+//   - refreshAll(): reloads the lists after something changes
 const GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
 const TABS = ['find', 'requests', 'donors', 'register', 'login', 'dashboard'];
 
@@ -85,6 +105,10 @@ async function busy(button, work) {
   try { await work(); } finally { button.disabled = false; button.textContent = label; }
 }
 
+// Progress of a request: Posted -> Donor found -> Fulfilled (used on the board and the dashboard)
+const progressSteps = (accepted, fulfilled) => `<ol class="steps">
+  <li class="done">Posted</li><li class="${accepted || fulfilled ? 'done' : ''}">Donor found</li><li class="${fulfilled ? 'done' : ''}">Fulfilled</li></ol>`;
+
 const errorBox = (msg) => `<div class="empty">${esc(msg)}</div>`;
 
 // ---------- TABS: the URL hash (#find, #requests...) decides which tab shows ----------
@@ -99,6 +123,8 @@ function route() {
   if (me && GUEST_TABS.includes(tab)) tab = 'dashboard';                  // already logged in
   if (location.hash.slice(1) !== tab && !hash.includes('=')) history.replaceState(null, '', '#' + tab);
   if (tab === 'dashboard') loadDashboard();
+  if (tab === 'requests' && me) loadRequests();                           // always show the newest data
+  if (tab === 'donors' && me) loadAllDonors();
   document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.dataset.view !== tab));
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
@@ -176,7 +202,7 @@ async function loadDonors() {
               <a class="call" href="tel:${esc(d.phone)}">Call ${esc(d.phone)}</a>
               <a class="wa" href="${esc(waLink(d.phone, `Assalam o Alaikum ${d.name}, I found you on LifeLine. We need ${selectedGroup || d.blood_group} blood in ${d.city}. Can you help?`))}" target="_blank" rel="noopener">WhatsApp</a>
               ${me?.role === 'admin' ? `<button data-act="donated" data-id="${d.id}" data-name="${esc(d.name)}">Donated today</button>` : ''}
-              ${me && me.role !== 'admin' ? `<button data-act="report" data-type="donor" data-id="${d.id}" data-name="${esc(d.name)}">Report</button>` : ''}
+              ${me && me.role !== 'admin' ? `<button class="quiet" data-act="report" data-type="donor" data-id="${d.id}" data-name="${esc(d.name)}">Report</button>` : ''}
             </div>
           </div>
         </article>`).join('')
@@ -207,18 +233,24 @@ async function loadRequests() {
     if (open) openRequests = reqs;
     $('requestList').innerHTML = reqs.length
       ? reqs.map((r) => `
-        <article class="tag ${open ? '' : 'done'}">
-          <div class="big"><b>${esc(r.blood_group)}</b></div>
+        <article class="tag req-card ${open ? '' : 'done'}">
+          <header>
+            <div class="big"><b>${esc(r.blood_group)}</b></div>
+            <div>
+              <h3>${esc(r.patient)}</h3>
+              <p>${esc(r.hospital)}, ${esc(r.city)}</p>
+              <p class="small">${open ? `Posted ${timeAgo(r.created_at)}` : `Fulfilled ${timeAgo(r.fulfilled_at || r.created_at)}`}</p>
+            </div>
+          </header>
           <div>
-            <h3>${esc(r.patient)}</h3>
-            <p>${esc(r.hospital)}, ${esc(r.city)}</p>
-            ${r.note ? `<p>${esc(r.note)}</p>` : ''}
-            ${open
-              ? `<span class="badge urgent">Urgent · ${timeAgo(r.created_at)}</span><span class="badge ${r.helpers ? 'ok' : 'wait'}">${
+            ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}
+            ${progressSteps(r.accepted, !open)}
+            <div class="badges">${open
+              ? `<span class="badge urgent">Urgent</span><span class="badge ${r.helpers ? 'ok' : 'wait'}">${
                   r.helpers ? plural(r.helpers, 'donor') + ' can help' : 'No matching donors yet'}</span>${
                   r.accepted ? `<span class="badge match">${plural(r.accepted, 'donor')} accepted</span>` : ''}${
                   r.mine ? '<span class="badge mine">Your request</span>' : ''}`
-              : `<span class="badge done">Fulfilled · ${timeAgo(r.fulfilled_at || r.created_at)}</span>`}
+              : '<span class="badge done">Fulfilled</span>'}</div>
             <div class="actions">
               ${open ? `
                 <a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>
@@ -228,7 +260,7 @@ async function loadRequests() {
                   <button data-act="edit" data-id="${r.id}">Edit</button>
                   <button data-act="fulfill" data-id="${r.id}">Mark fulfilled</button>
                   <button data-act="cancel" data-id="${r.id}">Cancel request</button>` : ''}
-                ${me && !r.mine && me.role !== 'admin' ? `<button data-act="report" data-type="request" data-id="${r.id}" data-name="${esc(r.patient)}">Report</button>` : ''}`
+                ${me && !r.mine && me.role !== 'admin' ? `<button class="quiet" data-act="report" data-type="request" data-id="${r.id}" data-name="${esc(r.patient)}">Report</button>` : ''}`
               : r.can_manage ? `<button data-act="reopen" data-id="${r.id}">Reopen</button>` : ''}
             </div>
           </div>

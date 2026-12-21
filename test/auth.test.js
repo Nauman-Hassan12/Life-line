@@ -1,3 +1,10 @@
+// FILE: test/auth.test.js  -  automated tests for accounts and security (run with "npm test")
+// -----------------------------------------------------------------------------------------
+// What this file contains: tests for sign up (all input rules), password hashing, login errors,
+// rate limiting, the login cookie, pages that need a login (401), roles (403), owning your own
+// requests, fake cookies, password change and reset, email verification, profile editing,
+// the donor dashboard and the admin tools.
+//
 // Tests for accounts: registration, validation, login, sessions, permissions, dashboards and admin.
 const { test, before, after } = require('node:test');
 const assert = require('node:assert');

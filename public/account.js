@@ -1,4 +1,32 @@
-// ===== LIFELINE - ACCOUNTS: sign up, log in, dashboards, admin =====
+// FILE: public/account.js  -  frontend for accounts and dashboards (runs in the browser)
+// -------------------------------------------------------------------------------------
+// What this file contains:
+//   - loadMe() / updateNav(): finds who is logged in and shows the right top-bar buttons,
+//     plus the "who am I" chip (first letter, name and role) in the top bar
+//   - Sign up page: "Donate blood" / "Request blood" choice, password strength check,
+//     "Create account" button
+//   - Log in page: "Log in" button, "Forgot password?" link, "Send reset link" button,
+//     "Save new password" form, "Create an account" link, the "Quick demo login" buttons
+//     (Donor / Requester / Admin) and the live numbers on the left
+//   - "Log out" button in the top bar
+//   - Report pop-up: "Send report" and "Cancel" buttons
+//   - Dashboard (one page, different for each role):
+//      * banner at the top (red = donor, blue = requester, dark = admin) with the most important
+//        news and quick buttons ("See matching requests", "+ Post a request", "Check reports" ...)
+//      * "how it works" strip: the 4 steps that connect the roles, your own steps marked "You"
+//       * everyone: account details, notifications ("Mark all read"),
+//         "Edit profile" and "Change password" forms, "Send the link again" (verify email)
+//       * donor: eligibility, "Pause / Resume" availability button, "Add donation" form,
+//         donation history, matching requests with "I can donate" / "Decline" buttons
+//       * requester: "Post a request" button, my requests with accepted donors,
+//         "Edit", "Mark fulfilled", "Reopen", "Cancel" buttons
+//       * admin: statistics and the Users / Requests / Reports / Email outbox tabs with
+//         "Suspend", "Re-activate", "Mark reviewed", "Resolve" buttons
+//   - Live updates: every 15 seconds the page asks the server for news, so what one role does
+//     shows up for the others without refreshing (with a 🔔 pop-up for new notifications)
+//   - Starts the app when the page opens (at the bottom of the file)
+// The browser only shows or hides buttons; the server decides what each user may really do.
+//
 // Uses the helpers from script.js ($, api, esc, toast, busy, formOk, fmtDate, plural, timeAgo, refreshAll).
 // The browser only shows or hides buttons; the server decides what each user may really do.
 
@@ -13,9 +41,14 @@ async function loadMe() {
   updateNav();
 }
 
+const ROLE_NAMES = { donor: 'Donor', requester: 'Requester', admin: 'Admin' };
 function updateNav() {
   document.querySelectorAll('.guest').forEach((el) => (el.hidden = !!me));
   document.querySelectorAll('.member').forEach((el) => (el.hidden = !me));
+  // small "who am I" chip in the top bar: first letter, first name and role
+  $('userChip').innerHTML = me ? `<b class="avatar ${me.role}">${esc(me.name[0])}</b>
+    <span>${esc(me.name.split(' ')[0])}<small>${ROLE_NAMES[me.role]}</small></span>` : '';
+  if (!me) lastNotifId = null;
 }
 
 function setUnread(n) {
@@ -82,6 +115,27 @@ function showLoginForm(which) {
   $('loginTitle').textContent = { loginForm: 'Log in', forgotForm: 'Forgot password', resetForm: 'Choose a new password' }[which];
 }
 $('showForgot').onclick = () => showLoginForm('forgotForm');
+
+// "Quick demo login" buttons: fill in a demo account and log in
+const DEMO = {
+  donor: ['ahmed@lifeline.test', 'Demo@1234'],
+  requester: ['requester@lifeline.test', 'Demo@1234'],
+  admin: ['admin@lifeline.test', 'Admin@12345'],
+};
+document.querySelectorAll('[data-demo]').forEach((b) => (b.onclick = () => {
+  [$('l_email').value, $('l_password').value] = DEMO[b.dataset.demo];
+  $('loginForm').requestSubmit();
+}));
+
+// Live numbers on the login page (these totals are public, no phone numbers)
+async function loadPublicStats() {
+  try {
+    const s = await api('/api/stats');
+    $('publicStats').innerHTML = `<div><b>${s.donors}</b><span>donors</span></div>
+      <div><b>${s.available}</b><span>can donate today</span></div>
+      <div><b>${s.requests}</b><span>open requests</span></div>`;
+  } catch { /* the page works without them */ }
+}
 document.querySelectorAll('[data-back-login]').forEach((b) => (b.onclick = () => showLoginForm('loginForm')));
 
 $('loginForm').onsubmit = (e) => {
@@ -181,11 +235,19 @@ let lastVerifyLink = '';    // demo only: there is no mail server, so the link i
 const statusBadge = (ok, yes, no) => `<span class="badge ${ok ? 'ok' : 'wait'}">${ok ? yes : no}</span>`;
 const dateTime = (s) => s ? new Date(s.replace(' ', 'T') + 'Z').toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : '';
 
+let lastNotifId = null;     // newest notification seen (null = not checked yet), so new ones pop up as a message
+function announceNew(list) {
+  const newest = list[0]?.id || 0;
+  if (lastNotifId !== null && newest > lastNotifId) toast('🔔 ' + list[0].message);
+  lastNotifId = Math.max(lastNotifId ?? 0, newest);
+}
+
 async function loadDashboard() {
   if (!me) return;
   try {
     dash = await api('/api/me/dashboard');
     me = dash.user;
+    announceNew(dash.notifications);
     if (me.role === 'admin') adminData = await api('/api/admin/overview');
     renderDashboard();
   } catch (err) {
@@ -198,10 +260,8 @@ function renderDashboard() {
   const u = dash.user;
   const unread = dash.notifications.filter((n) => !n.is_read).length;
   setUnread(unread);
-  const roleName = { donor: 'Donor', requester: 'Requester', admin: 'Administrator' }[u.role];
 
-  let html = `
-    <div class="section-head"><h2>Hello, ${esc(u.name)}</h2><span class="badge mine">${roleName}</span></div>
+  let html = `${banner(u)}${flowStrip(u.role)}
     <div class="dash-grid">
       <section class="card">
         <h3>My account</h3>
@@ -242,6 +302,61 @@ function renderDashboard() {
   if (u.role === 'admin') html += adminSections();
   $('dash').innerHTML = html;
   fillCitySelects();
+}
+
+// Big coloured box at the top: greeting, what matters most for this role, quick buttons
+function banner(u) {
+  const roleName = { donor: 'Donor', requester: 'Requester', admin: 'Administrator' }[u.role];
+  let line = '';
+  let buttons = '';
+  if (u.role === 'donor' && dash.donor) {
+    const d = dash.donor;
+    const waiting = dash.incoming.filter((r) => !r.my_response).length;
+    line = !d.available ? 'You are paused, so people who need blood cannot find you right now.'
+      : !d.eligible ? `Thank you for donating! You can donate again on ${fmtDate(d.next_date)}.`
+      : waiting ? `You can donate today, and ${plural(waiting, 'request')} near you ${waiting === 1 ? 'needs' : 'need'} your answer.`
+      : 'You can donate today. We will alert you when someone near you needs your blood group.';
+    buttons = `<button class="btn small light" data-dact="scroll" data-target="incomingBox">See matching requests</button>
+      <a class="btn small outline" href="#requests">All requests</a>`;
+  }
+  if (u.role === 'requester') {
+    const open = dash.requests.filter((r) => !r.fulfilled && !r.cancelled);
+    const ready = open.reduce((n, r) => n + r.accepted.length, 0);
+    line = open.length ? `You have ${plural(open.length, 'open request')}. ${ready ? `${plural(ready, 'donor')} said they can donate: call them below.` : 'Matching donors have been alerted. You will be told as soon as one accepts.'}`
+      : 'Need blood? Post a request and every matching donor in that city gets an alert.';
+    buttons = `<button class="btn small light" data-act="post">+ Post a request</button>
+      <a class="btn small outline" href="#find">Find donors</a>`;
+  }
+  if (u.role === 'admin' && adminData) {
+    const s = adminData.stats;
+    line = `${plural(adminData.users.length, 'account')}, ${plural(s.open_requests, 'open request')} and ${plural(s.open_reports, 'open report')} to look at.`;
+    buttons = `<button class="btn small light" data-dact="admin-tab" data-tab="reports">Check reports</button>
+      <button class="btn small outline" data-dact="admin-tab" data-tab="users">Manage accounts</button>`;
+  }
+  return `
+    <section class="banner ${u.role}">
+      <div>
+        <span class="banner-role">${roleName} <span class="live" title="This page updates by itself every 15 seconds">Live</span></span>
+        <h2>Hello, ${esc(u.name)}</h2>
+        <p>${line}</p>
+      </div>
+      <div class="banner-actions">${buttons}</div>
+    </section>`;
+}
+
+// The four steps that connect the roles; the steps done by this user are marked "You"
+function flowStrip(role) {
+  const steps = [
+    ['requester', 'Requester posts a request'],
+    ['system', 'Matching donors get an alert'],
+    ['donor', 'Donor taps "I can donate"'],
+    ['requester', 'Requester calls and marks it fulfilled'],
+  ];
+  return `
+    <ol class="flow ${role}">
+      ${steps.map(([who, text], i) => `<li class="${who === role ? 'yours' : ''}"><b>${i + 1}</b><span>${text}</span>${who === role ? '<em>You</em>' : ''}</li>`).join('')}
+      <li class="${role === 'admin' ? 'yours' : ''} admin-step"><b>★</b><span>Admin keeps every step safe</span>${role === 'admin' ? '<em>You</em>' : ''}</li>
+    </ol>`;
 }
 
 function profileForm(u) {
@@ -304,7 +419,7 @@ function donorSections() {
         <h4>Donation history</h4>
         ${dash.donations.length ? `<ul class="list">${dash.donations.map((x) => `<li>${fmtDate(x.date)}</li>`).join('')}</ul>` : '<p class="muted">No donations recorded yet.</p>'}
       </section>
-      <section class="card">
+      <section class="card" id="incomingBox">
         <h3>Requests I can help with <span class="muted">(${esc(d.city)}, compatible with ${esc(d.blood_group)})</span></h3>
         ${dash.incoming.length ? dash.incoming.map((r) => `
           <div class="req">
@@ -312,7 +427,7 @@ function donorSections() {
             <div>
               <b>${esc(r.patient)}</b> · ${esc(r.hospital)} <span class="muted">· ${timeAgo(r.created_at)}</span>
               ${r.note ? `<p class="small">${esc(r.note)}</p>` : ''}
-              ${answer(r)}
+              ${answer(r)}${r.my_response === 'accepted' ? '<p class="small good">The requester can now see your name and number.</p>' : ''}
               <div class="actions">
                 <a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>
                 ${r.my_response !== 'accepted' ? `<button data-dact="respond" data-id="${r.id}" data-status="accepted">I can donate</button>` : ''}
@@ -339,11 +454,19 @@ function requesterSections() {
       <div>
         <b>${esc(r.patient)}</b> · ${esc(r.hospital)}, ${esc(r.city)} <span class="muted">· posted ${timeAgo(r.created_at)}</span>
         ${r.note ? `<p class="small">${esc(r.note)}</p>` : ''}
-        ${r.cancelled ? '<span class="badge wait">Cancelled</span>' : r.fulfilled ? '<span class="badge done">Fulfilled</span>' : '<span class="badge urgent">Open</span>'}
+        ${r.cancelled ? '<span class="badge wait">Cancelled</span>' : progressSteps(r.accepted.length, r.fulfilled)}
+        ${r.cancelled ? '' : r.fulfilled ? '<span class="badge done">Fulfilled</span>' : '<span class="badge urgent">Open</span>'}
         <span class="badge ${r.accepted.length ? 'ok' : 'wait'}">${plural(r.accepted.length, 'donor')} accepted</span>
         ${r.declined ? `<span class="badge wait">${r.declined} declined</span>` : ''}
-        ${r.accepted.length ? `<ul class="list">${r.accepted.map((a) =>
-          `<li><b>${esc(a.name)}</b> (${esc(a.blood_group)}) · <a href="tel:${esc(a.phone)}">${esc(a.phone)}</a> <span class="muted">· ${timeAgo(a.updated_at)}</span></li>`).join('')}</ul>` : ''}
+        ${r.accepted.length ? `<div class="helpers">${r.accepted.map((a) => `
+          <div class="helper">
+            <b class="avatar">${esc(a.blood_group)}</b>
+            <div><strong>${esc(a.name)}</strong><span class="small">can donate · said yes ${timeAgo(a.updated_at)}</span></div>
+            <div class="actions">
+              <a class="call" href="tel:${esc(a.phone)}">Call ${esc(a.phone)}</a>
+              <a class="wa" href="${esc(waLink(a.phone, `Assalam o Alaikum ${a.name}, thank you for accepting the LifeLine request for ${r.patient} at ${r.hospital}.`))}" target="_blank" rel="noopener">WhatsApp</a>
+            </div>
+          </div>`).join('')}</div>` : ''}
         <div class="actions">
           ${!r.fulfilled && !r.cancelled ? `
             <button data-dact="edit-request" data-id="${r.id}">Edit</button>
@@ -366,7 +489,7 @@ function adminSections() {
   const a = adminData;
   if (!a) return '';
   const s = a.stats;
-  const stat = (n, label) => `<div><b>${n}</b><span>${label}</span></div>`;
+  const stat = (n, label, tone = '') => `<div class="tile ${tone}"><b>${n}</b><span>${label}</span></div>`;
   const tabs = [['users', `Accounts (${a.users.length})`], ['requests', `Requests (${a.requests.length})`],
     ['reports', `Reports (${s.open_reports} open)`], ['outbox', 'Email outbox']];
   let body = '';
@@ -409,14 +532,14 @@ function adminSections() {
   return `
     <section class="card">
       <h3>Platform statistics</h3>
-      <div class="stats admin-stats">
-        ${stat(s.donors, 'donors')}${stat(s.donor_accounts, 'donor accounts')}${stat(s.requesters, 'requesters')}
-        ${stat(s.open_requests, 'open requests')}${stat(s.fulfilled, 'fulfilled')}${stat(s.donations, 'donations')}
-        ${stat(s.suspended, 'suspended')}${stat(s.open_reports, 'open reports')}
+      <div class="tiles">
+        ${stat(s.donors, 'donors', 'red')}${stat(s.donor_accounts, 'donor accounts')}${stat(s.requesters, 'requesters')}
+        ${stat(s.open_requests, 'open requests', 'red')}${stat(s.fulfilled, 'fulfilled', 'green')}${stat(s.donations, 'donations', 'green')}
+        ${stat(s.suspended, 'suspended', 'grey')}${stat(s.open_reports, 'open reports', s.open_reports ? 'amber' : 'grey')}
       </div>
     </section>
     <section class="card">
-      <div class="seg admin-tabs">${tabs.map(([k, label]) => `<button data-dact="admin-tab" data-tab="${k}" class="${adminTab === k ? 'on' : ''}">${label}</button>`).join('')}</div>
+      <div class="seg admin-tabs" id="adminTabs">${tabs.map(([k, label]) => `<button data-dact="admin-tab" data-tab="${k}" class="${adminTab === k ? 'on' : ''}">${label}</button>`).join('')}</div>
       ${body}
     </section>`;
 }
@@ -428,7 +551,8 @@ document.addEventListener('click', async (e) => {
   const { dact, id } = b.dataset;
   try {
     if (dact === 'toggle') { $(b.dataset.target).hidden = !$(b.dataset.target).hidden; return; }
-    if (dact === 'admin-tab') { adminTab = b.dataset.tab; return renderDashboard(); }
+    if (dact === 'admin-tab') { adminTab = b.dataset.tab; renderDashboard(); return $('adminTabs')?.scrollIntoView({ behavior: 'smooth' }); }
+    if (dact === 'scroll') return $(b.dataset.target)?.scrollIntoView({ behavior: 'smooth' });
     if (dact === 'edit-request') return openRequestDialog(dash.requests.find((r) => String(r.id) === id));
     if (dact === 'resend') {
       const res = await api('/api/auth/resend-verification', 'POST');
@@ -486,9 +610,35 @@ document.addEventListener('submit', (e) => {
   });
 });
 
+// ---------- live updates ----------
+// Every 15 seconds the open page asks the server for news, so what one role does (a new request,
+// a donor accepting, a report) shows up for the others without pressing refresh.
+// It never redraws while you are typing in a form or a pop-up is open.
+function busyTyping() {
+  if (document.querySelector('dialog[open]')) return true;
+  if (document.activeElement?.closest('#dash form')) return true;
+  return [...document.querySelectorAll('#dash form')].some((f) => !f.hidden && f.id !== 'profileForm' &&
+    [...f.querySelectorAll('input, select, textarea')].some((el) => el.value));
+}
+setInterval(async () => {
+  if (!me || document.hidden || busyTyping()) return;
+  const tab = location.hash.slice(1);
+  try {
+    if (tab === 'dashboard') await loadDashboard();
+    else {
+      const d = await api('/api/me/dashboard');           // only for the bell badge and pop-up messages
+      setUnread(d.notifications.filter((n) => !n.is_read).length);
+      announceNew(d.notifications);
+    }
+    loadStats().catch(() => {});
+    if (tab === 'requests') loadRequests();
+  } catch { /* try again next time */ }
+}, 15000);
+
 // ---------- start the app ----------
 (async () => {
   loadCities().catch(() => toast('Cannot reach the server. Is it running?', true));
+  loadPublicStats();
   await loadMe();
   route();
   refreshAll();
