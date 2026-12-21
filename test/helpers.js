@@ -50,7 +50,7 @@ const unique = () => ++n;
 const donorForm = (extra = {}) => {
   const i = unique();
   return { role: 'donor', name: 'Test Donor', email: `donor${i}@test.pk`, phone: `0345-${1000000 + i}`,
-           password: PASSWORD, confirm: PASSWORD, blood_group: 'O-', city: 'Multan', ...extra };
+           password: PASSWORD, confirm: PASSWORD, blood_group: 'O-', city: 'Multan', date_of_birth: '1995-06-15', ...extra };
 };
 const requesterForm = (extra = {}) => {
   const i = unique();

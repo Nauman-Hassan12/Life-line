@@ -8,13 +8,14 @@
 //   - transaction(work): runs several statements so that all succeed or none do
 //   - The tables: users, donors, requests, donations, responses (accept/decline),
 //     notifications, reports, outbox (emails), settings, and for the newer features: organizations,
-//     inventory, appointments, request_events (timeline), saved_donors, search_history, campaigns,
+//     appointments, shortage_alerts, request_events (timeline), saved_donors, search_history, campaigns,
 //     campaign_signups, audit_log. Rebuilds the users table once so the 'hospital' role is allowed
 //   - Upgrades older databases (adds new columns) without losing or duplicating data
-//   - Adds the demo data and the demo accounts on a new database:
+//   - Adds the demo data and the demo accounts on a new database (demo donors get demo dates of birth;
+//     one demo donor is over 60 and is hidden from search):
 //       donor     ahmed@lifeline.test     / Demo@1234
 //       requester requester@lifeline.test / Demo@1234
-//       hospital  hospital@lifeline.test  / Demo@1234 (Shifa International Hospital, approved, with stock + a campaign)
+//       hospital  hospital@lifeline.test  / Demo@1234 (Shifa International Hospital, approved, with a campaign)
 //       admin     admin@lifeline.test     / Admin@12345 (only on your own computer)
 //   - Creates the admin from ADMIN_EMAIL / ADMIN_PASSWORD (the only way to get an admin online)
 //   - Shared helpers: ELIGIBLE / SEARCHABLE (the 90-day rule in SQL), today(), recordDonation(),
@@ -24,7 +25,8 @@
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { seedStatements, DONORS } = require('./seed');
+const { seedStatements, DONORS, AGED_OUT_DONOR, demoBirthDate } = require('./seed');
+const { MIN_DONOR_AGE, MAX_DONOR_AGE } = require('./validate');
 
 const TURSO_URL = process.env.TURSO_DATABASE_URL;
 const DB_FILE = process.env.DB_FILE || (process.env.VERCEL ? '/tmp/blood.db' : path.join(__dirname, 'blood.db'));
@@ -182,13 +184,6 @@ const SCHEMA = `
     approved   INTEGER NOT NULL DEFAULT 0 CHECK (approved IN (0, 1)),
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
-  CREATE TABLE IF NOT EXISTS inventory (                   -- blood units a hospital has in stock
-    org_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    blood_group TEXT NOT NULL,
-    units       INTEGER NOT NULL DEFAULT 0 CHECK (units BETWEEN 0 AND 10000),
-    updated_at  TEXT DEFAULT CURRENT_TIMESTAMP,
-    PRIMARY KEY (org_id, blood_group)
-  );
   CREATE TABLE IF NOT EXISTS appointments (                -- donor books a donation at a hospital
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
     donor_id   INTEGER NOT NULL REFERENCES donors(id) ON DELETE CASCADE,
@@ -196,6 +191,16 @@ const SCHEMA = `
     date       TEXT NOT NULL,
     status     TEXT NOT NULL DEFAULT 'booked' CHECK (status IN ('booked', 'completed', 'cancelled', 'missed')),
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  );
+  CREATE TABLE IF NOT EXISTS shortage_alerts (             -- a hospital urgently needs some blood groups
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    org_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    groups     TEXT NOT NULL,                             -- e.g. "O-,B+"
+    level      TEXT NOT NULL CHECK (level IN ('low', 'critical')),
+    note       TEXT,
+    cancelled  INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+    expires_at TEXT NOT NULL                              -- UTC, like created_at
   );
   CREATE TABLE IF NOT EXISTS request_events (              -- activity timeline (written only by the server)
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -261,7 +266,10 @@ const NEW_COLUMNS = {
     user_id: 'INTEGER REFERENCES users(id)', available: 'INTEGER NOT NULL DEFAULT 1',   // available: donor can pause
     reminders: 'INTEGER NOT NULL DEFAULT 1', remind_days: 'INTEGER NOT NULL DEFAULT 7', // eligibility reminders
     reminded_for: 'TEXT',                                                               // date already reminded about
+    date_of_birth: 'TEXT',                                       // YYYY-MM-DD, private; empty = hidden from search
   },
+  users: { can_request: 'INTEGER NOT NULL DEFAULT 0' },          // donor accounts that also turned on requester mode
+  responses: { confirmed_at: 'TEXT' },                           // requester confirmed this donor (shares contact)
   donations: { verified_by: 'INTEGER REFERENCES users(id)' },   // hospital that confirmed it (empty = self-reported)
 };
 
@@ -276,8 +284,12 @@ const today = () => {
 
 // Eligible = never donated OR last donation was 90+ days ago (local date, not UTC)
 const ELIGIBLE = `(last_donation IS NULL OR last_donation = '' OR last_donation <= date('now', 'localtime', '-90 days'))`;
-// Shown in search = eligible, not paused by the donor, and not a suspended account
-const SEARCHABLE = `(${ELIGIBLE} AND available = 1 AND
+// Age 18-60 today (completed years, local date), checked whenever a query runs, so a donor who turns 61
+// disappears from search by itself. No date of birth = not shown.
+const AGE_OK = `(date_of_birth IS NOT NULL AND date_of_birth <= date('now', 'localtime', '-${MIN_DONOR_AGE} years')
+  AND date_of_birth > date('now', 'localtime', '-${MAX_DONOR_AGE + 1} years'))`;
+// Shown in search / alerted = right age, eligible, not paused by the donor, and not a suspended account
+const SEARCHABLE = `(${AGE_OK} AND ${ELIGIBLE} AND available = 1 AND
   (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE status = 'suspended')))`;
 
 // Add a donation and move last_donation to the newest date. Only the server decides eligibility.
@@ -348,6 +360,15 @@ async function setUp() {
     await q.run(`INSERT OR IGNORE INTO donations (donor_id, date)
                  SELECT id, last_donation FROM donors WHERE last_donation IS NOT NULL AND last_donation != ''`);
 
+    // Personal accounts: requester accounts can always use requester mode (repeatable, changes nothing twice)
+    await q.run(`UPDATE users SET can_request = 1 WHERE role = 'requester' AND can_request = 0`);
+    // Demo donors get their demo date of birth (only the demo phone numbers, never real sign-ups)
+    for (const [i, d] of DONORS.entries()) await q.run('UPDATE donors SET date_of_birth = ? WHERE phone = ? AND date_of_birth IS NULL', demoBirthDate(i), d[3]);
+    if (await q.get('SELECT id FROM donors WHERE phone = ?', DONORS[0][3]) && !(await q.get('SELECT id FROM donors WHERE phone = ?', AGED_OUT_DONOR[3]))) {
+      const [name, group, city, phone, dob] = AGED_OUT_DONOR;
+      await q.run('INSERT INTO donors (name, blood_group, city, phone, date_of_birth) VALUES (?, ?, ?, ?, ?)', name, group, city, phone, dob);
+    }
+
     // Every request gets its first timeline entry (older requests too, only once)
     await q.run(`INSERT INTO request_events (request_id, actor_id, event, created_at)
                  SELECT id, user_id, 'Request posted', created_at FROM requests
@@ -360,6 +381,7 @@ async function setUp() {
       await q.run('UPDATE donors SET user_id = ? WHERE phone = ? AND user_id IS NULL', donorUser, ahmed[3]);
       // Demo requester: owns the existing PIMS Hospital request
       const reqUser = await createUser(q, { name: 'Farooq Ahmed', email: 'requester@lifeline.test', phone: '0300-5551234', password: DEMO_PASSWORD, role: 'requester' });
+      await q.run('UPDATE users SET can_request = 1 WHERE id = ?', reqUser);
       await q.run(`UPDATE requests SET user_id = ? WHERE phone = '0300-5551234' AND user_id IS NULL`, reqUser);
       // Local demo admin. On a public server (Vercel) set ADMIN_EMAIL and ADMIN_PASSWORD instead.
       if (!process.env.VERCEL && !process.env.ADMIN_EMAIL) {
@@ -367,13 +389,11 @@ async function setUp() {
       }
     }
 
-    // Demo hospital (approved) with stock and one upcoming campaign, whenever the demo accounts exist
+    // Demo hospital (approved) with one upcoming campaign, whenever the demo accounts exist
     if (await q.get(`SELECT id FROM users WHERE email = 'ahmed@lifeline.test'`) &&
         !(await q.get(`SELECT id FROM users WHERE email = 'hospital@lifeline.test'`))) {
       const hid = await createUser(q, { name: 'Shifa International Hospital', email: 'hospital@lifeline.test', phone: '0300-5550001', password: DEMO_PASSWORD, role: 'hospital' });
       await q.run(`INSERT INTO organizations (user_id, type, city, address, approved) VALUES (?, 'hospital', 'Islamabad', 'H-8/4, Pitras Bukhari Road', 1)`, hid);
-      const stock = { 'A+': 12, 'A-': 3, 'B+': 15, 'B-': 2, 'AB+': 6, 'AB-': 1, 'O+': 18, 'O-': 4 };
-      for (const [g, n] of Object.entries(stock)) await q.run('INSERT INTO inventory (org_id, blood_group, units) VALUES (?, ?, ?)', hid, g, n);
       const when = new Date(Date.now() + 10 * 864e5).toISOString().slice(0, 10) + 'T09:00';
       await q.run(`INSERT INTO campaigns (organizer_id, title, description, groups, starts_at, venue, city, contact, instructions)
         VALUES (?, 'Winter Blood Drive', 'Blood stocks drop every winter. Help us refill them for thalassemia and surgery patients.',
@@ -428,6 +448,6 @@ function ready() {
 ready().catch(() => {});                                          // start straight away
 
 module.exports = {
-  db, DB_FILE, ready, ELIGIBLE, SEARCHABLE, DEMO_PASSWORD, getSessionSecret: () => sessionSecret,
+  db, DB_FILE, ready, ELIGIBLE, SEARCHABLE, AGE_OK, DEMO_PASSWORD, getSessionSecret: () => sessionSecret,
   today, sha256, randomCode, recordDonation, notify, sendEmail, transaction, logEvent, audit,
 };

@@ -243,8 +243,6 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center;justify-conten
 .user-chip span{display:flex;flex-direction:column;line-height:1.1;font-weight:700;font-size:.85rem}
 .user-chip small{font-weight:500;color:var(--muted);font-size:.7rem}
 .avatar{width:32px;height:32px;border-radius:50%;display:grid;place-items:center;color:#fff;font:800 .95rem 'Bricolage Grotesque',sans-serif;background:var(--red)}
-.avatar.requester{background:var(--blue)}
-.avatar.admin{background:var(--ink)}
 
 /* login page: story on the left, form on the right */
 main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:start;padding-top:44px}
@@ -254,15 +252,6 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
 .auth-story h1 em{color:#FFD5DC}
 .auth-story>p{opacity:.9;max-width:44ch}
 .eyebrow{display:inline-block;font-size:.75rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:rgba(255,255,255,.15);padding:5px 12px;border-radius:99px}
-.how{list-style:none;padding:0;margin:26px 0;display:grid;gap:12px}
-.how li{display:flex;gap:14px;align-items:center;background:rgba(255,255,255,.1);border-radius:14px;padding:12px 14px}
-.how li b{min-width:34px;height:34px;border-radius:50%;background:#fff;color:var(--red);display:grid;place-items:center;font-family:'Bricolage Grotesque',sans-serif}
-.how li strong{display:block}
-.how li span{font-size:.85rem;opacity:.85}
-.mini-stats{display:flex;gap:28px;flex-wrap:wrap}
-.mini-stats div{display:flex;flex-direction:column}
-.mini-stats b{font:800 2rem 'Bricolage Grotesque',sans-serif;line-height:1}
-.mini-stats span{font-size:.8rem;opacity:.85}
 .auth-box{max-width:460px;width:100%;justify-self:center}
 .auth-head{margin:6px 0 16px}
 .auth-head h2{font-size:1.8rem}
@@ -292,8 +281,6 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
 
 /* dashboard banner (colour depends on the role) */
 .banner{display:flex;justify-content:space-between;align-items:center;gap:24px;flex-wrap:wrap;color:#fff;border-radius:20px;padding:28px 30px;margin-bottom:18px;background:linear-gradient(135deg,#D7193A,#8E0B20);box-shadow:0 14px 36px rgba(142,11,32,.22)}
-.banner.requester{background:linear-gradient(135deg,#3A66DB,#1E3A8A);box-shadow:0 14px 36px rgba(30,58,138,.22)}
-.banner.admin{background:linear-gradient(135deg,#2A2F3D,#11131A);box-shadow:0 14px 36px rgba(17,19,26,.25)}
 .banner h2{font-size:clamp(1.5rem,3vw,2rem);margin:6px 0 4px}
 .banner p{opacity:.9;max-width:60ch}
 .banner-role{display:inline-flex;align-items:center;gap:10px;font-size:.75rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;background:rgba(255,255,255,.16);padding:5px 12px;border-radius:99px}
@@ -304,13 +291,6 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
 @keyframes pulse{70%{box-shadow:0 0 0 8px rgba(94,242,154,0)}100%{box-shadow:0 0 0 0 rgba(94,242,154,0)}}
 
 /* how the roles connect */
-.flow{list-style:none;padding:0;margin:0 0 18px;display:grid;grid-template-columns:repeat(5,1fr);gap:10px}
-.flow li{position:relative;display:flex;gap:10px;align-items:center;background:#fff;border:1px solid #EBEDF1;border-radius:14px;padding:12px;font-size:.85rem;font-weight:500;box-shadow:var(--shadow)}
-.flow li b{min-width:28px;height:28px;border-radius:50%;background:var(--bg);display:grid;place-items:center;font-size:.85rem}
-.flow li em{position:absolute;top:-9px;right:10px;font-style:normal;font-size:.68rem;font-weight:800;background:var(--ink);color:#fff;padding:2px 8px;border-radius:99px}
-.flow li.yours{border-color:var(--red);background:#FFF7F8}
-.flow li.yours b{background:var(--red);color:#fff}
-.flow li.admin-step{background:#F7F8FA}
 
 /* request progress: Posted -> Donor found -> Fulfilled */
 .steps{list-style:none;padding:0;margin:8px 0 4px;display:flex;align-items:center;flex-wrap:wrap;font-size:.72rem;font-weight:700;color:#9AA1AE}
@@ -335,12 +315,10 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
 @media(max-width:980px){
   main.auth{grid-template-columns:1fr}
   .auth-story{padding:28px}
-  .flow{grid-template-columns:1fr 1fr}
-}
+  }
 @media(max-width:600px){
   .role-cards{grid-template-columns:1fr}
-  .flow{grid-template-columns:1fr}
-  .banner{padding:22px}
+    .banner{padding:22px}
   .user-chip span{display:none}
   .user-chip{padding:4px}
 }
@@ -362,10 +340,6 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
 .helper .actions{margin:0}
 
 /* "You" steps in the colour of the role */
-.flow.requester li.yours{border-color:var(--blue);background:#F6F9FF}
-.flow.requester li.yours b{background:var(--blue)}
-.flow.admin li.yours{border-color:var(--ink);background:#F4F5F7}
-.flow.admin li.yours b{background:var(--ink)}
 
 /* phones: login form first, role steps as one row you can swipe */
 @media(max-width:980px){
@@ -373,19 +347,14 @@ main.auth{display:grid;grid-template-columns:1.05fr .95fr;gap:40px;align-items:s
   main.auth{gap:24px;padding-top:24px}
 }
 @media(max-width:600px){
-  .flow{display:flex;overflow-x:auto;padding:10px 2px 6px;scroll-snap-type:x mandatory}
-  .flow li{min-width:210px;scroll-snap-align:start}
-  .how li{padding:10px 12px}
-  .auth-story h1{font-size:1.8rem}
+        .auth-story h1{font-size:1.8rem}
 }
 
-/* ---------- newer features: hospitals (teal), verification, campaigns, stock, timeline, analytics ---------- */
+/* ---------- newer features: hospitals, verification, campaigns, stock, timeline, analytics ---------- */
 :root{--teal:#0E8A80;--teal-soft:#E0F4F2}
-.avatar.hospital,.role-dot.hospital{background:var(--teal)}
 .role-icon.hospital{background:var(--teal-soft)}
 .role-cards{grid-template-columns:repeat(3,1fr)}
 .role-card:has(input[value=hospital]:checked){border-color:var(--teal);background:#F3FBFA;box-shadow:0 0 0 4px var(--teal-soft)}
-.banner.hospital{background:linear-gradient(135deg,#12A397,#0B5E57);box-shadow:0 14px 36px rgba(11,94,87,.22)}
 .badge.urgent.soft{background:var(--red-soft);color:var(--red-dark)}
 .badge{margin-right:4px}
 .bad{color:var(--red-dark)!important;font-weight:700}
@@ -413,3 +382,42 @@ textarea{width:100%;padding:12px 14px;border:1.5px solid var(--line);border-radi
 .bar-row i{height:12px;border-radius:6px;background:var(--red);min-width:4px}
 .bar-row b{text-align:right}
 @media (max-width:700px){.stock{grid-template-columns:1fr}.role-cards{grid-template-columns:1fr}#cp_groups{grid-template-columns:repeat(4,1fr)}}
+
+/* ---------- one red look for every dashboard, user menu, login live list, profile ---------- */
+.role-dot.hospital{background:var(--teal)}
+.user-menu{position:relative;margin-left:6px}
+.user-chip{border:1.5px solid transparent;font:inherit;cursor:pointer;color:var(--ink);text-align:left}
+.user-chip:hover,.user-chip[aria-expanded=true]{border-color:var(--red)}
+.user-chip::after{content:'▾';font-size:.7rem;color:var(--muted);margin-left:2px}
+.menu{position:absolute;right:0;top:calc(100% + 8px);min-width:230px;background:#fff;border:1px solid var(--line);border-radius:14px;
+  box-shadow:0 16px 40px rgba(26,29,38,.16);padding:6px;z-index:10;display:flex;flex-direction:column}
+.menu[hidden]{display:none}
+.menu a,.menu button{display:block;width:100%;text-align:left;font:inherit;font-weight:600;font-size:.92rem;padding:10px 12px;border:0;
+  border-radius:10px;background:none;color:var(--ink);text-decoration:none;cursor:pointer}
+.menu a:hover,.menu button:hover,.menu a:focus-visible,.menu button:focus-visible{background:var(--red-soft);color:var(--red-dark)}
+.menu hr{border:0;border-top:1px solid var(--line);margin:4px 6px}
+.menu .menu-note{font-size:.75rem;color:var(--muted);padding:4px 12px 6px}
+.live-board{margin-top:28px;background:rgba(255,255,255,.1);border:1px solid rgba(255,255,255,.18);border-radius:18px;padding:18px 20px}
+.live-title{font-weight:700;display:flex;align-items:center;gap:10px;margin-bottom:10px}
+.live-list{list-style:none;padding:0;margin:0;display:grid;gap:8px}
+.live-list li{display:flex;align-items:center;gap:12px;background:rgba(255,255,255,.12);border-radius:12px;padding:10px 12px}
+.live-list b{min-width:46px;height:34px;border-radius:9px;background:#fff;color:var(--red);display:grid;place-items:center;font:800 1rem 'Bricolage Grotesque',sans-serif}
+.live-list span{font-weight:600}
+.live-list small{margin-left:auto;opacity:.8;font-size:.8rem;white-space:nowrap}
+.muted-light{opacity:.8;font-size:.9rem}
+.trust{margin-top:12px;font-size:.88rem;opacity:.92}
+.gear summary{cursor:pointer;font-weight:700;font-size:.85rem;color:var(--muted);margin-top:14px;list-style:none}
+.gear summary::-webkit-details-marker{display:none}
+.gear[open] summary{color:var(--red-dark)}
+.warn{background:#FFF7E6;border:1px solid #F5D9A0;color:#7A4B00;border-radius:12px;padding:10px 14px;font-size:.9rem;margin-top:10px}
+.banner .warn{background:rgba(255,255,255,.95)}
+.profile-head{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+.profile-head .big{min-width:74px;height:74px;border-radius:14px;background:var(--red-soft);color:var(--red);display:grid;place-items:center;font:800 1.6rem 'Bricolage Grotesque',sans-serif}
+.check-row{display:flex;align-items:center;gap:10px;font-weight:600}
+.check-row input{width:auto;accent-color:var(--red);transform:scale(1.2)}
+.confirmed{color:var(--green);font-weight:700;font-size:.85rem}
+@media (prefers-reduced-motion: reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+@media(max-width:850px){.top{position:sticky}.user-menu{position:absolute;top:10px;right:5vw;margin:0}.user-chip span{display:none}.user-chip{padding:4px}}
+.btn.small.ghost{color:var(--ink)}
+.stack{display:flex;flex-direction:column;gap:18px;min-width:0}
+.stack>.card{margin:0}

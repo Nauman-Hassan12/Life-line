@@ -11,10 +11,13 @@ What this file contains:
   - All donors page: filter box and the list of every donor
   - Sign up page: two big cards to choose "Donate blood" or "Request blood", name, phone, email, password,
     confirm password, blood group, city, last donation date, "Create account" button
-  - Log in page: left = red story panel ("How LifeLine works" in 4 steps + live numbers),
+  - Log in page: left = red panel with the 3 newest open requests (blood group, city, time only) and a trust line,
     right = email, password, "Log in" button, "Forgot password?" link, "Quick demo login"
-    buttons (Donor / Requester / Admin), "Send reset link" and "Save new password" forms
+    buttons (Donor / Requester / Hospital / Admin), "Send reset link" and "Save new password" forms
   - Sign up also has a third card "Hospital / blood bank" (type, city, address)
+  - Top bar: the user button (avatar, name, active mode) opens a menu: My profile, switch donor / requester
+    mode (or "Also request blood" / "Also become a donor"), Log out
+  - My profile page and the "Also become a donor" pop-up (blood group, city, date of birth, last donation)
   - Campaigns page: list of blood drives and the "+ New campaign" button
   - Dashboard page: an empty box that public/account.js fills for the donor, requester, hospital or admin
   - Pop-ups: the request form (with units and urgency), the report form, the campaign form and an
@@ -38,14 +41,16 @@ The logic is in script.js, features.js and account.js, the design in style.css.
   <nav>
     <a href="#dashboard" data-tab="dashboard" class="member" hidden>My dashboard <span class="count" id="notifBadge" hidden>0</span></a>
     <a href="#find" data-tab="find" class="member" hidden>Find blood</a>
-    <a href="#requests" data-tab="requests" class="member" hidden>Requests <span class="count" id="reqBadge">0</span></a>
+    <a href="#requests" data-tab="requests" class="member" hidden><span id="reqTabLabel">Requests</span> <span class="count" id="reqBadge" hidden>0</span></a>
     <a href="#donors" data-tab="donors" class="member" hidden>All donors</a>
     <a href="#campaigns" data-tab="campaigns" class="member" hidden>Campaigns</a>
     <a href="#login" data-tab="login" class="guest">Log in</a>
     <a href="#register" data-tab="register" class="guest">Sign up</a>
-    <span id="userChip" class="member user-chip" hidden></span>
-    <button type="button" id="logoutBtn" class="member navbtn" hidden>Log out</button>
   </nav>
+  <div class="user-menu member" hidden>
+    <button type="button" id="userChip" class="user-chip" aria-haspopup="true" aria-expanded="false" aria-controls="userMenu"></button>
+    <div id="userMenu" class="menu" hidden></div>
+  </div>
 </header>
 
 <!-- ============ TAB 1: FIND BLOOD ============ -->
@@ -145,7 +150,9 @@ The logic is in script.js, features.js and account.js, the design in style.css.
       <label for="d_last">Last donation date <span class="muted">(leave empty if you never donated)</span></label>
       <input type="date" id="d_last">
       <p id="eligHint" class="hint" aria-live="polite"></p>
-      <p class="hint">Donors must be 18-60 years old and healthy.</p>
+      <label for="d_dob">Date of birth</label>
+      <input type="date" id="d_dob" required data-dob aria-describedby="d_dobHint">
+      <p id="d_dobHint" class="hint">Donors must be 18 to 60 years old.</p>
     </fieldset>
     <fieldset id="orgFields" hidden disabled>
       <p class="hint">Use the organization's name in "Full name". An administrator approves new organizations before they can manage stock or campaigns.</p>
@@ -167,13 +174,11 @@ The logic is in script.js, features.js and account.js, the design in style.css.
     <span class="eyebrow">Blood donor network · Pakistan</span>
     <h1>Someone near you needs blood <em>right now.</em></h1>
     <p>LifeLine connects people who need blood with donors in the same city, in minutes.</p>
-    <ol class="how">
-      <li><b>1</b><div><strong>A requester posts</strong><span>blood group, hospital and city</span></div></li>
-      <li><b>2</b><div><strong>Matching donors are alerted</strong><span>only compatible, eligible donors nearby</span></div></li>
-      <li><b>3</b><div><strong>A donor says "I can donate"</strong><span>the requester gets their number at once</span></div></li>
-      <li><b>4</b><div><strong>Blood is given, request fulfilled</strong><span>admins keep the network safe</span></div></li>
-    </ol>
-    <div class="mini-stats" id="publicStats"></div>
+    <div class="live-board">
+      <p class="live-title"><span class="live">Live</span> Needed right now</p>
+      <ul id="liveRequests" class="live-list" aria-live="polite"><li class="muted-light">Loading…</li></ul>
+      <p class="trust">✔ Only eligible, compatible donors are alerted.</p>
+    </div>
   </section>
   <section class="auth-box">
   <div class="auth-head"><h2 id="loginTitle">Log in</h2><p class="muted">Welcome back! Use your email and password.</p></div>
@@ -209,6 +214,11 @@ The logic is in script.js, features.js and account.js, the design in style.css.
     <button class="btn">Save new password</button>
   </form>
   </section>
+</main>
+
+<!-- ============ MY PROFILE (from the top-bar menu) ============ -->
+<main data-view="profile" hidden>
+  <div id="profileView"></div>
 </main>
 
 <!-- ============ TAB 7: CAMPAIGNS (blood drives) ============ -->
@@ -264,6 +274,22 @@ The logic is in script.js, features.js and account.js, the design in style.css.
       <button class="btn ghost" type="button" data-close="reportDialog">Cancel</button>
       <button class="btn">Send report</button>
     </div>
+  </form>
+</dialog>
+
+<dialog id="becomeDonorDialog">
+  <form id="becomeDonorForm" class="form" novalidate>
+    <h2>Also become a donor</h2>
+    <p class="muted">Your donor profile is added to this account. Your name, email and phone stay the same.</p>
+    <div class="row">
+      <div><label for="bd_group">Blood group</label><select id="bd_group" required></select></div>
+      <div><label for="bd_city">City</label><select id="bd_city" data-cities="Choose your city" required></select></div>
+    </div>
+    <label for="bd_dob">Date of birth</label><input type="date" id="bd_dob" required data-dob aria-describedby="bd_dobHint">
+    <p id="bd_dobHint" class="hint">Donors must be 18 to 60 years old.</p>
+    <label for="bd_last">Last donation date <span class="muted">(leave empty if you never donated)</span></label><input type="date" id="bd_last">
+    <p class="form-error" id="becomeDonorError" role="alert"></p>
+    <div class="row"><button class="btn ghost" type="button" data-close="becomeDonorDialog">Cancel</button><button class="btn">Create donor profile</button></div>
   </form>
 </dialog>
 

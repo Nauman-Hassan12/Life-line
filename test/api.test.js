@@ -15,14 +15,16 @@ after(h.stop);
 const guest = h.client();
 // donor and request lists need a login, so reading is done as the demo requester
 let viewer;
+let board;      // a donor account: sees the public request board (requesters only see their own)
 before(async () => {
   await h.start();
   viewer = await h.logIn('requester@lifeline.test', 'Demo@1234');
+  board = await h.logIn('ahmed@lifeline.test', 'Demo@1234');
 });
 
 test('demo data is created and stats add up', async () => {
   const { data } = await guest('/api/stats');
-  assert.strictEqual(data.donors, DONORS.length);
+  assert.strictEqual(data.donors, DONORS.length + 1);              // + the demo donor over the age limit
   assert.strictEqual(data.available, DONORS.filter((d) => d[4] === null || d[4] >= 90).length);
   assert.strictEqual(data.requests, REQUESTS.filter((r) => !r[6]).length);
   for (const city of CITIES) {
@@ -98,17 +100,17 @@ test('requests: post, count helpers, fulfil, reopen and cancel', async () => {
   const requester = await h.signUp(h.requesterForm());
   const r = await requester('/api/requests', 'POST', h.requestForm({ blood_group: 'O+', city: 'Islamabad' }));
   assert.strictEqual(r.status, 201);
-  const open = (await viewer('/api/requests')).data.find((x) => x.id === r.data.id);
+  const open = (await board('/api/requests')).data.find((x) => x.id === r.data.id);
   assert.strictEqual(open.helpers, 2);                        // Ahmed (O-) and Usman (O+) in Islamabad
   assert.strictEqual(open.can_manage, false);                 // a visitor cannot manage it
   assert.strictEqual((await requester('/api/requests')).data.find((x) => x.id === r.data.id).can_manage, true);
 
   await requester(`/api/requests/${r.data.id}/fulfill`, 'PUT');
-  assert.ok((await viewer('/api/requests?status=fulfilled')).data.some((x) => x.id === r.data.id));
+  assert.ok((await board('/api/requests?status=fulfilled')).data.some((x) => x.id === r.data.id));
   await requester(`/api/requests/${r.data.id}/reopen`, 'PUT');
-  assert.ok((await viewer('/api/requests')).data.some((x) => x.id === r.data.id));
+  assert.ok((await board('/api/requests')).data.some((x) => x.id === r.data.id));
   await requester(`/api/requests/${r.data.id}/cancel`, 'PUT');
-  assert.ok(!(await viewer('/api/requests')).data.some((x) => x.id === r.data.id));
+  assert.ok(!(await board('/api/requests')).data.some((x) => x.id === r.data.id));
 });
 
 test('request fields are checked', async () => {

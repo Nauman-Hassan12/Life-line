@@ -20,9 +20,13 @@
 //   - progressSteps(): the "Posted -> Donor found -> Fulfilled" tracker on request cards
 //   - Request cards also show the R-00001 code, units, urgency and verification badges; "Share" and
 //     "Timeline" open pop-ups from features.js; requesters get a "☆ Save" button on donor cards
+//   - Requests tab follows the active mode: requester = "My requests" (own requests, Confirm donor),
+//     donor = the public board without phone numbers, matching requests first, "I can donate";
+//     hospital / admin = every request with "Call". loadCounts() sets the red count for the mode.
+//   - setDobLimits(): date of birth fields only allow ages 18-60
 //   - refreshAll(): reloads the lists after something changes
 const GROUPS = ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'];
-const TABS = ['find', 'requests', 'donors', 'campaigns', 'register', 'login', 'dashboard'];
+const TABS = ['find', 'requests', 'donors', 'campaigns', 'profile', 'register', 'login', 'dashboard'];
 
 // Who can give blood to whom (patient group -> donor groups). Same table as server.js.
 const COMPAT = {
@@ -128,6 +132,7 @@ function route() {
   if (tab === 'requests' && me) loadRequests();                           // always show the newest data
   if (tab === 'donors' && me) loadAllDonors();
   if (tab === 'campaigns' && me) loadCampaigns();                         // features.js
+  if (tab === 'profile' && me) loadProfile();                             // account.js
   document.querySelectorAll('[data-view]').forEach((el) => (el.hidden = el.dataset.view !== tab));
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === tab));
   window.scrollTo(0, 0);
@@ -165,10 +170,29 @@ async function loadStats() {
   $('statDonors').textContent = s.donors;
   $('statAvail').textContent = s.available;
   $('statReq').textContent = s.requests;
-  $('reqBadge').textContent = s.requests;
-  $('segOpen').textContent = s.requests;
-  $('segDone').textContent = s.fulfilled;
 }
+
+// Counts on the Requests tab for the ACTIVE mode (the server decides): requester = my open requests,
+// donor = open requests I can help with and have not answered, hospital / admin = all open requests
+async function loadCounts() {
+  if (!me) return;
+  try {
+    const c = await api('/api/requests/counts');
+    $('reqBadge').textContent = c.badge;
+    $('reqBadge').hidden = !c.badge;
+    $('segOpen').textContent = c.open;
+    $('segDone').textContent = c.fulfilled;
+  } catch { /* the counts are only a hint */ }
+}
+
+// Date of birth fields: only ages 18-60 can be picked (the server checks again, the browser is only a help)
+function setDobLimits() {
+  const t = new Date();
+  const shift = (years, days = 0) => { const d = new Date(t); d.setFullYear(d.getFullYear() - years); d.setDate(d.getDate() + days);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+  document.querySelectorAll('input[data-dob]').forEach((el) => { el.max = shift(18); el.min = shift(61, 1); });
+}
+setDobLimits();
 
 // Fill every city dropdown (they have a data-cities attribute holding the first, empty choice)
 async function loadCities() {
@@ -225,11 +249,24 @@ let requestNo = 0;
 async function loadRequests() {
   const mine = ++requestNo;
   const status = reqStatus;
+  const open = status === 'open';
   try {
+    // Requester mode: my own requests only, with the donors who answered (same cards as the dashboard)
+    if (me?.role === 'requester') {
+      const d = await api('/api/me/dashboard');
+      if (mine !== requestNo) return;
+      const list = d.requests.filter((r) => !r.cancelled && (open ? !r.fulfilled : r.fulfilled));
+      dash = d;                                                        // requestCard reads the same data
+      $('requestList').innerHTML = list.length ? list.map((r) => `<div class="card">${requestCard(r)}</div>`).join('')
+        : open ? '<div class="empty">You have no open requests. <button class="link" data-act="post">Post a request</button></div>'
+               : '<div class="empty">No fulfilled requests yet.</div>';
+      loadCounts();
+      return;
+    }
     const reqs = await api('/api/requests?status=' + status);
     if (mine !== requestNo) return;  // the Open/Fulfilled switch changed meanwhile
-    const open = status === 'open';
     if (open) openRequests = reqs;
+    const donorMode = me?.role === 'donor';
     $('requestList').innerHTML = reqs.length
       ? reqs.map((r) => `
         <article class="tag req-card ${open ? '' : 'done'}">
@@ -243,18 +280,21 @@ async function loadRequests() {
           </header>
           <div>
             ${r.note ? `<p class="note">${esc(r.note)}</p>` : ''}
-            ${progressSteps(r.accepted, !open)}
             <p class="small">${code('R', r.id)} · ${unitsText(r)} needed</p>
+            ${progressSteps(r.accepted, !open)}
             <div class="badges">${verifyBadge(r)}${open
               ? `${urgencyBadge(r)}<span class="badge ${r.helpers ? 'ok' : 'wait'}">${
                   r.helpers ? plural(r.helpers, 'donor') + ' can help' : 'No matching donors yet'}</span>${
                   r.accepted ? `<span class="badge match">${plural(r.accepted, 'donor')} accepted</span>` : ''}${
-                  r.mine ? '<span class="badge mine">Your request</span>' : ''}`
+                  r.mine ? '<span class="badge mine">Your request</span>' : ''}${
+                  donorMode && r.match ? '<span class="badge match">Matches you</span>' : ''}${
+                  r.my_response ? `<span class="badge ${r.my_response === 'accepted' ? 'ok' : 'wait'}">You ${r.my_response}</span>` : ''}`
               : '<span class="badge done">Fulfilled</span>'}</div>
             <div class="actions">
               ${open ? `
-                <a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>
-                <button data-act="find" data-group="${esc(r.blood_group)}" data-city="${esc(r.city)}">Find donors</button>
+                ${r.phone ? `<a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>` : ''}
+                ${donorMode && r.match && r.my_response !== 'accepted' ? `<button data-dact="respond" data-id="${r.id}" data-status="accepted">I can donate</button>` : ''}
+                ${!donorMode ? `<button data-act="find" data-group="${esc(r.blood_group)}" data-city="${esc(r.city)}">Find donors</button>` : ''}
                 <button data-fact="share" data-id="${r.id}">Share</button>
                 ${r.can_manage ? `<button data-fact="timeline" data-id="${r.id}">Timeline</button>` : ''}
                 ${r.can_manage ? `
@@ -264,10 +304,12 @@ async function loadRequests() {
                 ${me && !r.mine && me.role !== 'admin' ? `<button class="quiet" data-act="report" data-type="request" data-id="${r.id}" data-name="${esc(r.patient)}">Report</button>` : ''}`
               : r.can_manage ? `<button data-act="reopen" data-id="${r.id}">Reopen</button>` : ''}
             </div>
+            ${donorMode && open && r.match && !r.my_response ? '<p class="small muted">Tap "I can donate": the requester sees your name and number, confirms you, and then you get their contact.</p>' : ''}
           </div>
         </article>`).join('')
       : open ? '<div class="empty">No open requests right now. That is good news.</div>'
              : '<div class="empty">No fulfilled requests yet.</div>';
+    loadCounts();
   } catch (err) {
     $('requestList').innerHTML = errorBox(err.message);
   }
@@ -424,7 +466,12 @@ $('requestForm').onsubmit = (e) => {
 // New request (only requester accounts), or edit an existing one
 function openRequestDialog(r) {
   if (!me) { toast('Please log in with a requester account to post a request.', true); location.hash = 'login'; return; }
-  if (!r && me.role !== 'requester') { toast('Only requester accounts can post requests. Sign up as a requester.', true); return; }
+  if (!r && me.role !== 'requester') {
+    toast(me.modes?.requester ? 'Switch to Requester mode (account menu, top right) to post a request.'
+      : me.modes ? 'Choose "Also request blood" in the account menu (top right) to post a request.'
+      : 'Only personal accounts can post blood requests.', true);
+    return;
+  }
   $('requestForm').reset();
   $('requestError').textContent = '';
   $('r_id').value = r ? r.id : '';

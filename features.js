@@ -8,7 +8,7 @@
 //   - PUT    /api/requests/:id/support  -> "Add details for the admin" form (request owner only)
 //   - GET    /api/requests/:id/share    -> "Share" button: a fresh summary with the latest status
 //   - PUT    /api/me/reminders        -> donor's reminder settings (on/off, how many days before)
-//   - GET    /api/me/certificate      -> "Download certificate" (donors): a printable page
+//   - GET    /api/me/certificate      -> "Download certificate" on the My profile page: a printable page
 // The timeline is written only by the server; there is no route to change or delete it.
 
 const express = require('express');
@@ -83,7 +83,11 @@ router.get('/requests/:id/share', requireUser, async (req, res) => {
     `Hospital: ${r.hospital}, ${r.city}`,
     r.note ? `Note: ${r.note}` : '',
     `Status: ${status}${r.verification === 'verified' ? ' · ✔ Verified by LifeLine' : r.verification === 'pending' ? ' · verification pending' : ''}`,
-    !r.cancelled && !r.fulfilled ? `Can you donate? Please call ${r.phone} (contact for this request).` : '',
+    // the contact number is only for people who may already see it; everyone else is sent through LifeLine,
+    // where the requester confirms a donor before sharing it
+    !r.cancelled && !r.fulfilled ? (owner || req.user.role === 'hospital'
+      ? `Can you donate? Please call ${r.phone} (contact for this request).`
+      : `Can you donate? Open LifeLine, find request ${code('R', r.id)} and tap "I can donate". The family confirms you and then shares their number.`) : '',
     'Shared from LifeLine',
   ].filter(Boolean);
   res.json({ id: r.id, code: code('R', r.id), text: lines.join('\n'), open: !r.cancelled && !r.fulfilled });
@@ -98,10 +102,11 @@ router.put('/me/reminders', requireRole('donor'), async (req, res) => {
 });
 
 // ---------- donor registration certificate (printable page, "Save as PDF" in the browser) ----------
-router.get('/me/certificate', requireRole('donor'), async (req, res) => {
+// Any account with a donor profile (in either mode, and also donors who reached the age limit)
+router.get('/me/certificate', requireUser, async (req, res) => {
   const d = await db.get(`SELECT d.id, d.name, d.blood_group, d.city, u.created_at FROM donors d JOIN users u ON u.id = d.user_id
     WHERE d.user_id = ?`, req.user.id);
-  if (!d) v.fail('Donor profile not found.', 404);
+  if (!d) v.fail('Only donors have a registration certificate.', 403);
   const issued = new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
   const since = new Date(d.created_at.replace(' ', 'T') + 'Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
   res.type('html').send(`<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><title>LifeLine certificate ${code('D', d.id)}</title>

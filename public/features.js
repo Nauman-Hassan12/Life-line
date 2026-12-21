@@ -4,16 +4,17 @@
 //   - badges: "✔ Verified / Pending verification / Rejected", urgency (Critical / Urgent / Normal), units
 //   - "Share" pop-up: fresh request summary from the server with "Copy", "WhatsApp" and "Share…" buttons
 //   - "Timeline" pop-up: every step of a request (owner and admin only, read-only)
-//   - donor extras: eligibility reminder card + reminder settings, "Download certificate",
-//     "Book a donation" form (hospital + date), my appointments with "Cancel"
+//   - donor extras: eligibility reminder card, "Book a donation" form (hospital + date), my appointments
+//     with "Cancel", and "Hospitals near you need blood" (active shortage alerts)
 //   - requester extras: "Add details for the admin" form, saved donors ("Remove"), recent searches
 //     ("Search again", "Clear history"), and the "☆ Save" button on donor cards
 //   - hospital / blood bank dashboard: waiting-for-approval notice, organization profile form,
-//     blood stock table ("Save" per group), donor appointments ("Donation done", "Missed", "Cancel")
+//     shortage alert form (groups, Low / Critical, note) with active alerts and "Cancel alert",
+//     donor appointments ("Donation done", "Missed", "Cancel"), "Start a campaign" (pre-filled form)
 //   - Campaigns page: list by status, "I'm interested" / "Withdraw" (donors), "+ New campaign" form
 //     (admins and approved hospitals), "Registrations" and "Remove" (organizer or admin)
 //   - admin extras: verification queue ("Verify", "Reject", "Pending"), organization approval,
-//     campaigns, audit log, analytics bars and "Download report (CSV)"
+//     active hospital shortage alerts, campaigns, audit log, analytics bars and "Download report (CSV)"
 // The browser only shows or hides buttons; the server checks every permission again.
 // Uses the helpers from script.js ($, api, esc, toast, busy, formOk, fmtDate, plural, timeAgo).
 
@@ -81,16 +82,13 @@ function donorExtras() {
           .map((a) => `<li>${fmtDate(a.date)} · ${esc(a.org_name)} <span class="badge ${a.status === 'completed' ? 'ok' : 'wait'}">${esc(a.status)}</span></li>`).join('')}</ul>` : ''}
       </section>
       <section class="card">
-        <h3>Certificate and reminders</h3>
-        <p>Your LifeLine donor registration certificate (printable, or save it as a PDF).</p>
-        <a class="btn small" href="/api/me/certificate" target="_blank" rel="noopener">Download certificate</a>
-        <form id="reminderForm" class="form mini" novalidate>
-          <label class="check"><input type="checkbox" id="rm_on" ${d.reminders ? 'checked' : ''}> Remind me before I can donate again</label>
-          <label for="rm_days">How early</label>
-          <select id="rm_days">${[3, 7, 14].map((n) => `<option value="${n}" ${d.remind_days === n ? 'selected' : ''}>${n} days before</option>`).join('')}</select>
-          <p class="form-error" id="reminderError" role="alert"></p>
-          <button class="btn small">Save reminder settings</button>
-        </form>
+        <h3>Hospitals near you need blood</h3>
+        ${(dash.shortages || []).length ? `<ul class="list">${dash.shortages.map((a) => `<li>
+          <span class="badge ${a.level === 'critical' ? 'urgent' : 'urgent soft'}">${a.level === 'critical' ? 'Critical' : 'Low'}</span>
+          <b>${esc(a.org_name)}</b> needs ${a.groups.split(',').map((g) => `<b class="pill sm">${esc(g)}</b>`).join(' ')}
+          ${a.note ? `<p class="small">${esc(a.note)}</p>` : ''}<span class="muted small"> · ${timeAgo(a.created_at)}</span></li>`).join('')}</ul>
+          <p class="small muted">Book a donation with the hospital using the form next to this card.</p>`
+          : '<p class="muted">No hospital in your city has posted a shortage alert that your blood group can help with.</p>'}
       </section>
     </div>`;
 }
@@ -166,24 +164,36 @@ function hospitalSections() {
       </form>
     </section>`;
   if (!o.approved) return `<div class="dash-grid">${profile}<section class="card notice">
-    <h3>Waiting for approval</h3><p>An administrator checks every new hospital and blood bank. After approval you can manage blood stock, donor appointments and campaigns.</p></section></div>`;
-  const stock = Object.fromEntries((orgData.inventory || []).map((x) => [x.blood_group, x.units]));
+    <h3>Waiting for approval</h3><p>An administrator checks every new hospital and blood bank. After approval you can post shortage alerts, manage donor appointments and run campaigns.</p></section></div>`;
+  const alerts = orgData.alerts || [];
   const appts = orgData.appointments || [];
   const today = localToday();
   return `
     <div class="dash-grid">
-      ${profile}
-      <section class="card">
-        <h3>Blood stock <span class="muted">(units)</span></h3>
-        <div class="stock">${GROUPS.map((g) => `
-          <form class="stock-row" data-stock="${g}" novalidate><b class="pill">${g}</b>
-            <input type="number" min="0" max="10000" required value="${stock[g] ?? 0}" aria-label="${g} units" class="${(stock[g] ?? 0) < 3 ? 'low' : ''}">
-            <button class="btn small">Save</button></form>`).join('')}</div>
-        <p class="small muted">Fewer than 3 units is shown in red.</p>
+      <section class="card" id="shortageBox">
+        <h3>Shortage alert</h3>
+        <p class="small muted">Tell eligible donors in ${esc(o.city)} which blood groups you urgently need. Alerts end by themselves after 72 hours.</p>
+        <form id="alertForm" class="form mini" novalidate>
+          <p class="label">Blood groups needed</p>
+          <div class="groups chips" id="al_groups">${GROUPS.map((g) => `<label class="chip"><input type="checkbox" value="${g}">${g}</label>`).join('')}</div>
+          <label for="al_level">Alert level</label>
+          <select id="al_level"><option value="low">Low: running short</option><option value="critical">Critical: needed today</option></select>
+          <label for="al_note">Note <span class="muted">(optional)</span></label><input id="al_note" maxlength="160" placeholder="e.g. Two surgeries this evening">
+          <p class="form-error" id="alertError" role="alert"></p>
+          <button class="btn small">Post shortage alert</button>
+        </form>
+        <h4>Active alerts</h4>
+        ${alerts.length ? `<ul class="list">${alerts.map((a) => `<li>
+          <span class="badge ${a.level === 'critical' ? 'urgent' : 'urgent soft'}">${a.level === 'critical' ? 'Critical' : 'Low'}</span>
+          ${a.groups.split(',').map((g) => `<b class="pill sm">${esc(g)}</b>`).join(' ')}${a.note ? ` · ${esc(a.note)}` : ''}
+          <span class="muted small">· ends ${dateTime(a.expires_at)}</span>
+          <div class="actions"><button data-fact="alert-cancel" data-id="${a.id}">Cancel alert</button></div></li>`).join('')}</ul>`
+          : '<p class="muted">No active alerts.</p>'}
       </section>
-    </div>
+      <div class="stack">
+      ${profile}
     <section class="card">
-      <div class="section-head small-head"><h3>Donor appointments</h3><a class="btn small" href="#campaigns">My campaigns</a></div>
+      <div class="section-head small-head"><h3>Donor appointments</h3><div class="actions"><button data-fact="start-campaign">Start a campaign</button><a href="#campaigns">My campaigns</a></div></div>
       ${appts.length ? `<div class="table-wrap"><table class="data"><tr><th>Date</th><th>Donor</th><th>Group</th><th>Phone</th><th>Status</th><th></th></tr>
         ${appts.map((a) => `<tr><td>${fmtDate(a.date)}</td><td>${esc(a.name)}</td><td>${esc(a.blood_group)}</td><td>${esc(a.phone)}</td>
           <td><span class="badge ${a.status === 'completed' ? 'ok' : a.status === 'booked' ? 'match' : 'wait'}">${esc(a.status)}</span></td>
@@ -193,7 +203,9 @@ function hospitalSections() {
             <button data-fact="appt-done" data-id="${a.id}" data-status="cancelled">Cancel</button>` : ''}</td></tr>`).join('')}</table></div>
         <p class="small muted">"Donation done" records a verified donation in the donor's history and starts their 90-day wait.</p>`
         : '<p class="muted">No appointments yet. Donors can book a slot from their dashboard.</p>'}
-    </section>`;
+    </section>
+      </div>
+    </div>`;
 }
 
 // ---------- campaigns page ----------
@@ -230,13 +242,21 @@ async function openSignups(id) {
     : '<p class="muted">Nobody has registered yet.</p>');
 }
 
-$('newCampaign').onclick = () => {
+// The campaign form; a hospital's "Start a campaign" fills in its own city, venue and phone
+function openCampaignForm(prefill = {}) {
   $('campaignForm').reset();
   $('campaignError').textContent = '';
-  $('cp_groups').innerHTML = GROUPS.map((g) => `<label class="chip"><input type="checkbox" value="${g}">${g}</label>`).join('');
+  $('cp_groups').innerHTML = GROUPS.map((g) => `<label class="chip"><input type="checkbox" value="${g}" ${(prefill.groups || []).includes(g) ? 'checked' : ''}>${g}</label>`).join('');
   $('cp_contact').value = me?.phone || '';
+  if (prefill.city) $('cp_city').value = prefill.city;
+  if (prefill.venue) $('cp_venue').value = prefill.venue;
   $('campaignDialog').showModal();
-};
+}
+$('newCampaign').onclick = () => openCampaignForm(hospitalPrefill());
+const hospitalPrefill = () => (me?.role === 'hospital' && orgData?.org ? {
+  city: orgData.org.city, venue: `${me.name}, ${orgData.org.address}`.slice(0, 120),
+  groups: [...new Set((orgData.alerts || []).flatMap((a) => a.groups.split(',')))],
+} : {});
 $('campaignForm').onsubmit = (e) => {
   e.preventDefault();
   if (!formOk(e.target, $('campaignError'))) return;
@@ -278,6 +298,11 @@ function adminExtraTab(a, tab) {
         <td class="actions"><button data-fact="org-approve" data-id="${u.id}" data-value="${u.org_approved ? 'false' : 'true'}">${u.org_approved ? 'Withdraw approval' : 'Approve'}</button></td></tr>`).join('')}</table></div>`
       : '<p class="muted">No hospitals or blood banks have signed up yet.</p>';
   }
+  if (tab === 'shortages') return a.shortages.length ? `<ul class="list">${a.shortages.map((x) => `<li>
+      <span class="badge ${x.level === 'critical' ? 'urgent' : 'urgent soft'}">${x.level === 'critical' ? 'Critical' : 'Low'}</span>
+      <b>${esc(x.org_name)}</b>, ${esc(x.city)} needs ${x.groups.split(',').map((g) => `<b class="pill sm">${esc(g)}</b>`).join(' ')}
+      ${x.note ? ` · ${esc(x.note)}` : ''}<span class="muted small"> · posted ${timeAgo(x.created_at)}, ends ${dateTime(x.expires_at)}</span></li>`).join('')}</ul>`
+    : '<p class="muted">No active shortage alerts.</p>';
   if (tab === 'campaigns') return a.campaigns.length ? `<ul class="list">${a.campaigns.map((c) => `<li><b>${esc(c.title)}</b> · ${esc(c.city)} · ${dateTimeLocal(c.starts_at)}
       <span class="muted">· by ${esc(c.organizer)} · ${plural(c.signups, 'donor')}</span>
       <div class="actions"><button data-fact="signups" data-id="${c.id}">Registrations</button><button data-fact="camp-remove" data-id="${c.id}">Remove</button></div></li>`).join('')}</ul>`
@@ -319,6 +344,13 @@ document.addEventListener('click', async (e) => {
     if (fact === 'timeline') return await openTimeline(id);
     if (fact === 'signups') return await openSignups(id);
     if (fact === 'csv') return downloadCsv();
+    if (fact === 'start-campaign') return openCampaignForm(hospitalPrefill());
+    if (fact === 'confirm') {
+      if (!confirm('Confirm this donor? They will receive the contact number for this request.')) return;
+      await api(`/api/requests/${id}/responses/${b.dataset.donor}/confirm`, 'PUT');
+      toast('Donor confirmed. They now have your contact number.');
+    }
+    if (fact === 'alert-cancel') { if (!confirm('Cancel this shortage alert?')) return; await api(`/api/org/alerts/${id}/cancel`, 'PUT'); toast('Alert cancelled.'); }
     if (fact === 'repeat-search') {
       setGroup(b.dataset.group);
       $('cityInput').value = b.dataset.city;
@@ -347,6 +379,7 @@ document.addEventListener('click', async (e) => {
     }
     if (fact === 'org-approve') { await api(`/api/admin/orgs/${id}/approve`, 'PUT', { approved: b.dataset.value === 'true' }); toast('Organization updated.'); }
     if (location.hash === '#campaigns') loadCampaigns();
+    else if (location.hash === '#requests') loadRequests();
     else await loadDashboard();
   } catch (err) { toast(err.message, true); }
 });
@@ -355,7 +388,7 @@ document.addEventListener('click', async (e) => {
 document.addEventListener('submit', async (e) => {
   const f = e.target;
   const kind = f.id === 'apptForm' ? 'appt' : f.id === 'reminderForm' ? 'reminder' : f.id === 'orgForm' ? 'org'
-    : f.dataset.stock ? 'stock' : f.dataset.support ? 'support' : '';
+    : f.id === 'alertForm' ? 'alert' : f.dataset.support ? 'support' : '';
   if (!kind) return;
   e.preventDefault();
   const errorBox = $(`${kind}Error`) || { textContent: '' };
@@ -365,9 +398,15 @@ document.addEventListener('submit', async (e) => {
       if (kind === 'appt') { await api('/api/appointments', 'POST', { org_id: Number($('ap_org').value), date: $('ap_date').value }); toast('Booked! The hospital has been told.'); }
       if (kind === 'reminder') { await api('/api/me/reminders', 'PUT', { enabled: $('rm_on').checked, days: Number($('rm_days').value) }); toast('Reminder settings saved.'); }
       if (kind === 'org') { await api('/api/org/profile', 'PUT', { type: $('og_type').value, city: $('og_city').value, address: $('og_address').value }); toast('Profile saved.'); }
-      if (kind === 'stock') { await api('/api/org/inventory', 'PUT', { blood_group: f.dataset.stock, units: Number(f.querySelector('input').value) }); toast(`${f.dataset.stock} stock saved.`); }
+      if (kind === 'alert') {
+        const groups = [...$('al_groups').querySelectorAll('input:checked')].map((i) => i.value);
+        if (!groups.length) { errorBox.textContent = 'Choose at least one blood group.'; return; }
+        const r = await api('/api/org/alerts', 'POST', { groups, level: $('al_level').value, note: $('al_note').value || null });
+        toast(`Alert posted. ${plural(r.alerted, 'eligible donor')} in your city ${r.alerted === 1 ? 'was' : 'were'} notified.`);
+      }
       if (kind === 'support') { await api(`/api/requests/${f.dataset.support}/support`, 'PUT', { info: f.querySelector('textarea').value }); toast('Sent. An admin will review your request.'); }
-      await loadDashboard();
+      if (location.hash === '#requests') loadRequests();
+      else await loadDashboard();
     } catch (err) { if ($(`${kind}Error`)) errorBox.textContent = err.message; else toast(err.message, true); }
   });
 });

@@ -2,9 +2,10 @@
 // ---------------------------------------------------------------------------------------------------
 // What this file contains (each route and the button that uses it):
 //   Hospitals and blood banks (role 'hospital'; the tools work only after an admin approves the account):
-//   - GET  /api/org/dashboard          -> the hospital dashboard (profile, stock, appointments, campaigns)
+//   - GET  /api/org/dashboard          -> the hospital dashboard (profile, active shortage alerts, appointments)
 //   - PUT  /api/org/profile            -> "Save organization details" form
-//   - PUT  /api/org/inventory          -> "Save" button next to each blood group in the Blood stock table
+//   - POST /api/org/alerts             -> "Post shortage alert" (groups, Low / Critical, note); alerts matching donors
+//   - PUT  /api/org/alerts/:id/cancel  -> "Cancel" on an active alert (alerts end by themselves after 72 hours)
 //   - PUT  /api/org/appointments/:id   -> "Donation done" / "Missed" / "Cancel" buttons. "Donation done" is the
 //                                         ONLY way a donation becomes verified (by this hospital, never by the donor)
 //   Donors:
@@ -21,11 +22,25 @@
 // Every query is limited to the logged-in organization's own rows (org_id = the user's id).
 
 const express = require('express');
-const { db, today, recordDonation, notify, audit } = require('./db');
+const { db, today, recordDonation, notify, audit, SEARCHABLE } = require('./db');
 const v = require('./validate');
 const { requireUser, requireRole } = require('./auth');
 
 const router = express.Router();
+
+// A shortage alert stays active this long unless the hospital cancels it earlier
+const SHORTAGE_ALERT_HOURS = 72;
+const ACTIVE_ALERT = `a.cancelled = 0 AND a.expires_at > datetime('now')`;
+
+// Donors must be 18-60 (date of birth on file) before they book a donation or join a campaign
+async function ageCheckedDonor(req) {
+  const d = await db.get('SELECT id, date_of_birth FROM donors WHERE user_id = ?', req.user.id);
+  if (!d) v.fail('Donor profile not found.', 404);
+  const age = v.ageStatus(d.date_of_birth, today());
+  if (age === 'missing') v.fail('Please add your date of birth to your profile first.');
+  if (age !== 'ok') v.fail(v.AGE_ERROR);
+  return d;
+}
 
 // Hospital account that an administrator has approved (otherwise 403)
 async function approvedOrg(req) {
@@ -40,13 +55,14 @@ async function requireOrg(req, res, next) {
   next();
 }
 
-// ---------- hospital dashboard + profile + inventory ----------
+// ---------- hospital dashboard + profile ----------
 router.get('/org/dashboard', requireRole('hospital'), async (req, res) => {
   const id = req.user.id;
   const org = await db.get('SELECT type, city, address, approved FROM organizations WHERE user_id = ?', id);
   const out = { org };
   if (org?.approved) {
-    out.inventory = await db.all('SELECT blood_group, units, updated_at FROM inventory WHERE org_id = ?', id);
+    out.alerts = await db.all(`SELECT a.id, a.groups, a.level, a.note, a.created_at, a.expires_at FROM shortage_alerts a
+      WHERE a.org_id = ? AND ${ACTIVE_ALERT} ORDER BY a.id DESC`, id);
     out.appointments = await db.all(`SELECT a.id, a.date, a.status, d.name, d.blood_group, d.phone, d.city
       FROM appointments a JOIN donors d ON d.id = a.donor_id WHERE a.org_id = ? ORDER BY a.status = 'booked' DESC, a.date`, id);
   }
@@ -62,12 +78,28 @@ router.put('/org/profile', requireRole('hospital'), async (req, res) => {
   res.json({ ok: true });
 });
 
-router.put('/org/inventory', requireOrg, async (req, res) => {
-  const group = v.group(req.body?.blood_group);
-  const units = v.int(req.body?.units, 0, 10000, 'Units');
-  await db.run(`INSERT INTO inventory (org_id, blood_group, units) VALUES (?, ?, ?)
-    ON CONFLICT (org_id, blood_group) DO UPDATE SET units = excluded.units, updated_at = CURRENT_TIMESTAMP`, req.user.id, group, units);
-  await audit(req.user.id, 'inventory', `${group} set to ${units} units`);
+// ---------- shortage alerts (LifeLine does not track stock; hospitals say what they urgently need) ----------
+// Posting one alerts eligible donors in the hospital's city whose blood can be given to a needed group
+// (age, 90-day rule, availability and suspension are all in SEARCHABLE). Expired or cancelled alerts are never shown.
+router.post('/org/alerts', requireOrg, async (req, res) => {
+  const groups = v.groups(req.body?.groups);
+  const level = v.oneOf(req.body?.level, ['low', 'critical'], 'alert level');
+  const note = req.body?.note ? v.text(req.body.note, 3, 160, 'Note') : null;
+  const id = (await db.run(`INSERT INTO shortage_alerts (org_id, groups, level, note, expires_at)
+    VALUES (?, ?, ?, ?, datetime('now', '+${SHORTAGE_ALERT_HOURS} hours'))`, req.user.id, groups.join(','), level, note)).lastInsertRowid;
+  const canGive = [...new Set(groups.flatMap((g) => v.COMPAT[g]))];
+  const donors = await db.all(`SELECT user_id FROM donors WHERE user_id IS NOT NULL AND ${SEARCHABLE} AND city = ?
+    AND blood_group IN (${canGive.map(() => '?').join(',')})`, req.org.city, ...canGive);
+  for (const d of donors) await notify(d.user_id, `${req.user.name} (${req.org.city}) ${level === 'critical' ? 'critically' : 'urgently'} needs ${groups.join(', ')} blood. You can book a donation from your dashboard.`);
+  await audit(req.user.id, 'shortage alert posted', `${groups.join(', ')} (${level}), ${donors.length} donors alerted`);
+  res.status(201).json({ ok: true, id, alerted: donors.length });
+});
+
+router.put('/org/alerts/:id/cancel', requireOrg, async (req, res) => {
+  const r = await db.run(`UPDATE shortage_alerts SET cancelled = 1 WHERE id = ? AND org_id = ? AND cancelled = 0`,
+    v.id(req.params.id, 'alert id'), req.user.id);                         // only this hospital's own alerts
+  if (!r.changes) v.fail('Alert not found.', 404);
+  await audit(req.user.id, 'shortage alert cancelled', `#${req.params.id}`);
   res.json({ ok: true });
 });
 
@@ -78,8 +110,7 @@ router.get('/hospitals', requireUser, async (req, res) => {
 });
 
 router.post('/appointments', requireRole('donor'), async (req, res) => {
-  const donor = await db.get('SELECT id FROM donors WHERE user_id = ?', req.user.id);
-  if (!donor) v.fail('Donor profile not found.', 404);
+  const donor = await ageCheckedDonor(req);
   const orgId = v.id(req.body?.org_id, 'hospital');
   const org = await db.get(`SELECT u.name FROM organizations o JOIN users u ON u.id = o.user_id
     WHERE o.user_id = ? AND o.approved = 1 AND u.status = 'active'`, orgId);
@@ -164,6 +195,7 @@ router.put('/campaigns/:id/remove', requireUser, async (req, res) => {
 router.post('/campaigns/:id/signup', requireRole('donor'), async (req, res) => {
   const c = await findCampaign(req);
   if (c.starts_at.slice(0, 10) < today()) v.fail('This campaign has already finished.');
+  await ageCheckedDonor(req);
   await db.run('INSERT OR IGNORE INTO campaign_signups (campaign_id, user_id) VALUES (?, ?)', c.id, req.user.id);
   res.status(201).json({ ok: true });
 });

@@ -4,6 +4,7 @@
 //   - CITIES: the 12 cities shown in every city dropdown
 //   - DONORS: 42 demo donors, 3-4 in each city, all blood groups
 //   - REQUESTS: 8 demo blood requests (some open, some fulfilled)
+//   - demo dates of birth for every demo donor, and one donor over the age limit (hidden from search)
 //   - seedStatements(): the SQL that db.js runs to add this data to an empty database
 //
 // Added only when the database is empty (first run, or after deleting blood.db).
@@ -84,15 +85,22 @@ const REQUESTS = [
   ['Hafsa Noor', 'O-', 'Quetta', 'Civil Hospital Quetta', '0346-6543210', '2 bags this evening', 0],
 ];
 
+// Demo dates of birth (fixed, so ages are 23-55 for years to come). Real sign-ups must enter their own.
+const demoBirthDate = (i) => `${1971 + ((i * 7) % 33)}-${String((i % 12) + 1).padStart(2, '0')}-${String((i % 27) + 1).padStart(2, '0')}`;
+// One demo donor over the age limit (61+): shows that such donors are hidden from search and matching
+const AGED_OUT_DONOR = ['Bashir Ahmed', 'B+', 'Lahore', '0300-4440001', '1958-04-10'];
+
 // The demo data as a list of [sql, values] statements (db.js runs them all in one go)
 function seedStatements() {
   const list = [];
-  for (const [name, group, city, phone, ago] of DONORS) {
+  DONORS.forEach(([name, group, city, phone, ago], i) => {
     const shift = ago === null ? null : `-${ago} days`;
-    list.push([`INSERT INTO donors (name, blood_group, city, phone, last_donation)
-      VALUES (?, ?, ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE date('now', 'localtime', ?) END)`,
-      [name, group, city, phone, shift, shift]]);
-  }
+    list.push([`INSERT INTO donors (name, blood_group, city, phone, date_of_birth, last_donation)
+      VALUES (?, ?, ?, ?, ?, CASE WHEN ? IS NULL THEN NULL ELSE date('now', 'localtime', ?) END)`,
+      [name, group, city, phone, demoBirthDate(i), shift, shift]]);
+  });
+  const [name, group, city, phone, dob] = AGED_OUT_DONOR;
+  list.push(['INSERT INTO donors (name, blood_group, city, phone, date_of_birth) VALUES (?, ?, ?, ?, ?)', [name, group, city, phone, dob]]);
   for (const [patient, group, city, hospital, phone, note, done] of REQUESTS) {
     list.push([`INSERT INTO requests (patient, blood_group, city, hospital, phone, note, fulfilled, fulfilled_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END)`,
@@ -101,4 +109,4 @@ function seedStatements() {
   return list;
 }
 
-module.exports = { CITIES, DONORS, REQUESTS, seedStatements };
+module.exports = { CITIES, DONORS, REQUESTS, AGED_OUT_DONOR, demoBirthDate, seedStatements };

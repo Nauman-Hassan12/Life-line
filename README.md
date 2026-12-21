@@ -21,10 +21,12 @@ Port 3000 busy? Run with another port: `set PORT=3001 && npm start` (Windows) or
 | Donor (Ahmed Raza, Islamabad) | ahmed@lifeline.test | Demo@1234 |
 | Requester (owns the PIMS request) | requester@lifeline.test | Demo@1234 |
 | Hospital (Shifa International, approved) | hospital@lifeline.test | Demo@1234 |
+
+The demo requester can also turn on donor mode (menu → "Also become a donor"); the demo donor can turn on requester mode.
 | Admin (local only) | admin@lifeline.test | Admin@12345 |
 
 Anyone can also sign up as a **donor**, a **requester** or a **hospital / blood bank** (an admin must approve
-hospitals before they can manage stock or campaigns). Nobody can sign up as admin:
+hospitals before they can post shortage alerts or campaigns). Nobody can sign up as admin:
 the admin account is created only by the server (see Deploy below).
 
 ## Deploy on Vercel
@@ -44,17 +46,35 @@ Without Turso the app still runs on Vercel, but on a temporary database that res
 
 ## Run the tests
     npm test
-45 automated tests (node:test, temporary database, blood.db is never touched):
+54 automated tests (node:test, temporary database, blood.db is never touched):
 - test/api.test.js: search, the 90-day rule, compatible groups, requests (post, edit, cancel, fulfil), input checks.
 - test/auth.test.js: sign up, password hashing, login errors, rate limiting, cookies, roles,
   ownership, forged sessions, password change/reset, email verification, admin tools.
 - test/features.test.js: verification, timeline, saved donors, search history, sharing, certificate, reminders,
-  hospital approval, stock, appointments (verified donations), campaigns, audit log, and the role
-  permission matrix (changing ids, calling other roles' routes, registering as admin).
+  hospital approval, appointments (verified donations), campaigns, audit log, and the role
+  permission matrix (changing ids, calling other roles' routes, registering as admin), shortage alerts (cancel, 72-hour expiry).
+- test/roles.test.js: donor age 18-60 (boundaries, future / impossible / missing dates, ageing out), one account with
+  two modes, never matching your own request, who sees which requests, contact shared only after confirmation,
+  the public login-page list and the Requests tab counts.
+
+## Donor age rule (18-60)
+- Every donor needs a date of birth (sign up, "Also become a donor", profile). The server checks it first: real date,
+  not in the future, age 18-60 on the server's local date. Error: "Donors must be between 18 and 60 years old."
+- The limits live in one place (validate.js: MIN_DONOR_AGE, MAX_DONOR_AGE). Search, alerts, shortage alerts,
+  appointments and campaigns check the age when the query runs, so a donor who turns 61 disappears by themselves.
+- Older donor accounts without a date of birth are kept but hidden until they add it on My profile.
+- Nobody else ever sees a date of birth or an age. Demo donor "Bashir Ahmed" is over 60 and is never shown in search.
+
+## One account, two modes
+Donor and requester are modes of one personal account. The top-bar menu shows "Switch to Requester / Donor mode",
+or "Also request blood" / "Also become a donor" the first time. The active mode is saved on the server.
+A person is never alerted for, matched with, or allowed to accept their own request.
 
 ## How it opens
 Visitors see only **Log in** and **Sign up**. After login each person lands on the dashboard for their role
 (donor, requester, hospital or admin), and the Find blood, Requests, All donors and Campaigns tabs appear.
+The login page shows the 3 newest open requests (blood group, city, time only) from GET /api/public/urgent.
+Every dashboard uses the same red banner; the account menu (top right) has My profile, the mode switch and Log out.
 Donor and request lists need a login on the server too, because they contain phone numbers.
 If a session ends (logged out elsewhere, password changed, suspended) the page goes back to the login screen.
 
@@ -68,6 +88,8 @@ If a session ends (logged out elsewhere, password changed, suspended) the page g
 - Dashboard: eligibility (next date you can donate), availability on/off, record a donation, donation history.
 - Requests that match your group in your city: accept or decline (only if you are eligible and compatible).
 - Notifications when a matching request is posted.
+- My profile page: details, own date of birth, eligibility, donation history, Pause alerts, edit profile,
+  change password, Download certificate.
 - Eligibility reminder before the next donation date (on/off, 3/7/14 days before; sent once; not medical advice).
 - Book a donation at an approved hospital; donations confirmed by the hospital show "✔ verified by …".
 - Printable donor registration certificate (donor ID, group, registration date; not a medical certificate).
@@ -82,13 +104,20 @@ If a session ends (logged out elsewhere, password changed, suspended) the page g
 - Share a request: fresh text with the request ID and latest status, Copy / WhatsApp / phone share sheet.
 - Saved donors (numbers shown only while the donor can donate) and private recent searches (search again / clear).
 
+**Request privacy**
+- Requester mode ("My requests"): only your own requests, with the donors who tapped "I can donate" (name + number)
+  and a "Confirm donor" button. Donor mode: the public board without phone numbers, requests you can help with first.
+- The donor receives the requester's contact number only after the requester confirms them.
+- Hospitals and admins keep the full view. The red Requests count follows the mode.
+
 **Hospital / blood bank account**
-- Organization profile, blood stock per group (low stock in red), donor appointments
-  ("Donation done" records a verified donation), create and manage campaigns and their registrations.
+- Organization profile, shortage alerts (groups, Low / Critical, note; eligible compatible donors in the city are
+  notified; cancel any time; they end by themselves after 72 hours), donor appointments ("Donation done" records a
+  verified donation), "Start a campaign" (pre-filled), campaigns and their registrations. No stock tracking.
 
 **Admin account**
 - Totals, all users (suspend / reactivate, mark reviewed), all requests, reports from users, and the email outbox.
-- Verify / reject requests, approve hospitals, remove campaigns, analytics (by group / city), audit log,
+- Verify / reject requests, approve hospitals, see active shortage alerts, remove campaigns, analytics (by group / city), audit log,
   "Download report (CSV)".
 
 **Account tools**: edit profile, change password (logs out other devices), forgot / reset password,
@@ -121,7 +150,7 @@ The server never trusts the role, user id or owner sent by the browser: it reads
 
 ## Database tables
 users, donors, requests, donations, responses (donor accept/decline), notifications, reports, outbox, settings,
-organizations, inventory, appointments, request_events (timeline), saved_donors, search_history, campaigns,
+organizations, shortage_alerts, appointments, request_events (timeline), saved_donors, search_history, campaigns,
 campaign_signups, audit_log.
 Constraints: unique email, unique phone, unique (donor, date) donation, unique (request, donor) response,
 CHECK rules on roles, statuses and blood groups, foreign keys on.
@@ -133,7 +162,7 @@ A donor who registered before accounts existed can sign up with the same phone n
 - account.js        -> sign up / login / logout / password / verification + dashboard routes
 - admin.js          -> admin-only routes
 - features.js       -> saved donors, search history, timeline, share, certificate, reminders
-- hospital.js       -> hospitals / blood banks, stock, appointments, campaigns
+- hospital.js       -> hospitals / blood banks, shortage alerts, appointments, campaigns
 - auth.js           -> password hashing, signed session cookie, requireUser / requireRole, rate limiter
 - validate.js       -> every input rule, shared by all routes
 - db.js             -> database connection (blood.db or Turso), tables, upgrades, demo data and accounts
@@ -160,12 +189,16 @@ A donor who registered before accounts existed can sign up with the same phone n
 | POST | /api/reports | logged in |
 | GET/PUT | /api/admin/overview, /users/:id/status, /users/:id/review, /reports/:id | admin |
 | PUT | /api/admin/requests/:id/verify, /api/admin/orgs/:id/approve | admin |
+| GET | /api/public/urgent (group, city, time only), /api/requests/counts | everyone / logged in |
+| POST | /api/me/mode, /api/me/enable-requester, /api/me/enable-donor; GET /api/me/profile | personal accounts |
+| PUT | /api/requests/:id/responses/:donorId/confirm | requester (owner) |
+| POST/PUT | /api/org/alerts, /api/org/alerts/:id/cancel | hospital (approved) |
 | GET | /api/requests/:id/timeline | owner or admin |
 | GET | /api/requests/:id/share | logged in |
 | PUT | /api/requests/:id/support | requester (owner) |
 | POST/DELETE | /api/me/saved, /api/me/saved/:donorId; DELETE /api/me/searches | requester |
 | GET/PUT | /api/me/certificate, /api/me/reminders; POST /api/appointments, PUT /api/appointments/:id/cancel | donor |
-| GET/PUT | /api/org/dashboard, /api/org/profile, /api/org/inventory, /api/org/appointments/:id | hospital (approved) |
+| GET/PUT | /api/org/dashboard, /api/org/profile, /api/org/appointments/:id | hospital (approved) |
 | GET/POST | /api/campaigns, /api/campaigns/:id/signup, /withdraw (donor), /signups, /remove (organizer or admin) | logged in |
 
 ## Likely viva questions

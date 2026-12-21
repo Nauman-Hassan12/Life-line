@@ -10,7 +10,10 @@
 //       GET  /api/donors/all          -> the "All donors" page
 //       PUT  /api/donors/:id/donated  -> "Donated today" button (only that donor or an admin)
 //   - Request routes:
-//       GET  /api/requests                -> the "Requests" board (Open / Fulfilled buttons)
+//       GET  /api/requests                -> the Requests tab: own requests (requester mode), the board
+//                                            without phone numbers (donor mode), everything (hospital / admin)
+//       GET  /api/requests/counts         -> the red count on the Requests tab, for the active mode
+//       GET  /api/public/urgent           -> login page: 3 newest open requests (group, city, time only)
 //       POST /api/requests                -> "Post a request" button (requester accounts only)
 //       PUT  /api/requests/:id            -> "Edit" button on a request (owner or admin)
 //       PUT  /api/requests/:id/cancel     -> "Cancel" button
@@ -29,7 +32,7 @@
 
 const express = require('express');
 const path = require('path');
-const { db, ready, ELIGIBLE, SEARCHABLE, today, recordDonation, notify, transaction, logEvent } = require('./db');
+const { db, ready, ELIGIBLE, SEARCHABLE, AGE_OK, today, recordDonation, notify, transaction, logEvent } = require('./db');
 const v = require('./validate');
 const { loadUser, requireUser, requireRole } = require('./auth');
 
@@ -84,14 +87,15 @@ app.get('/api/donors', requireUser, async (req, res) => {
     ORDER BY (blood_group = ?) DESC, id DESC`, ...groups, city, city, group));
 });
 
-// Every donor with their status (shows the 90-day rule clearly). Suspended accounts are hidden.
+// Every donor with their status (shows the 90-day rule clearly). Suspended accounts and donors outside the age
+// range (or without a date of birth) are hidden. The date of birth itself is never sent.
 app.get('/api/donors/all', requireUser, async (req, res) => {
   res.json(await db.all(`
     SELECT id, name, blood_group, city, phone, last_donation, available,
            CASE WHEN ${ELIGIBLE} THEN 1 ELSE 0 END AS eligible,
            date(last_donation, '+90 days') AS next_date
     FROM donors
-    WHERE user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE status = 'suspended')
+    WHERE ${AGE_OK} AND (user_id IS NULL OR user_id NOT IN (SELECT id FROM users WHERE status = 'suspended'))
     ORDER BY eligible DESC, id DESC`));
 });
 
@@ -106,26 +110,70 @@ app.put('/api/donors/:id/donated', requireUser, async (req, res) => {
 });
 
 // ---------- request board ----------
-// ?status=open (default) or ?status=fulfilled. Cancelled requests are not shown.
-// Open requests get "helpers" (eligible donors in that city who can give) and "accepted" (donors who said yes).
+// What each person may see depends on the active mode, decided here on the server:
+//   requester -> only their own requests (with everything)
+//   donor     -> the public board WITHOUT phone numbers; requests they can help with come first.
+//                The contact number is given only after the requester confirms them (see account.js)
+//   hospital / admin -> every request with its contact number
+async function requestView(req) {
+  const role = req.user.role;
+  const donor = role === 'donor' ? await db.get(`SELECT id, blood_group, city, CASE WHEN ${SEARCHABLE} THEN 1 ELSE 0 END AS ok
+    FROM donors WHERE user_id = ?`, req.user.id) : null;
+  const answers = donor ? await db.all('SELECT request_id, status FROM responses WHERE donor_id = ?', donor.id) : [];
+  // can this donor help with this request right now? (group, city, age, 90 days, available; never their own)
+  const matches = (r) => !!donor && donor.ok === 1 && r.user_id !== req.user.id && r.city === donor.city &&
+    (v.COMPAT[r.blood_group] || []).includes(donor.blood_group);
+  return { role, matches, answerOf: (id) => answers.find((a) => a.request_id === id)?.status || null };
+}
+const scopeSql = (role) => (role === 'requester' ? ' AND r.user_id = ?' : '');
+const scopeArgs = (req) => (req.user.role === 'requester' ? [req.user.id] : []);
+
+// ?status=open (default) or ?status=fulfilled. Cancelled and rejected requests are not shown.
 app.get('/api/requests', requireUser, async (req, res) => {
   const done = req.query.status === 'fulfilled' ? 1 : 0;
+  const view = await requestView(req);
   const rows = await db.all(`
     SELECT r.*, (SELECT COUNT(*) FROM responses WHERE request_id = r.id AND status = 'accepted') AS accepted
-    FROM requests r WHERE fulfilled = ? AND cancelled = 0 AND verification != 'rejected'
-    ORDER BY ${done ? 'fulfilled_at' : "urgency = 'critical' DESC, id"} DESC`, done);
+    FROM requests r WHERE fulfilled = ? AND cancelled = 0 AND verification != 'rejected'${scopeSql(view.role)}
+    ORDER BY ${done ? 'fulfilled_at' : "urgency = 'critical' DESC, id"} DESC`, done, ...scopeArgs(req));
   // how many donors can give now, per city and group (one query, then counted for each request)
   const canGive = await db.all(`SELECT city, blood_group, COUNT(*) AS n FROM donors WHERE ${SEARCHABLE} GROUP BY city, blood_group`);
 
-  res.json(rows.map((r) => {
+  const list = rows.map((r) => {
     const groups = v.COMPAT[r.blood_group] || [r.blood_group];
     const helpers = done ? undefined : canGive.filter((x) => x.city === r.city && groups.includes(x.blood_group))
       .reduce((sum, x) => sum + x.n, 0);
-    // never send account ids, and the admin note / supporting details only to the owner or an admin
-    const { user_id, verify_note, support_info, ...shown } = r;
-    const manage = isAdmin(req) || user_id === req.user.id;
-    return { ...shown, helpers, ...(manage ? { verify_note, support_info } : {}), mine: user_id === req.user.id, can_manage: isAdmin(req) || user_id === req.user.id };
-  }));
+    // never send account ids; admin notes / supporting details only to the owner or an admin
+    const { user_id, verify_note, support_info, phone, ...shown } = r;
+    const mine = user_id === req.user.id;
+    const manage = isAdmin(req) || mine;
+    const out = { ...shown, helpers, mine, can_manage: manage, ...(manage ? { verify_note, support_info } : {}) };
+    if (view.role !== 'donor') out.phone = phone;                  // donors never get it from the board
+    else Object.assign(out, { match: view.matches(r), my_response: view.answerOf(r.id) });
+    return out;
+  });
+  // donors: requests they can help with and have not answered yet first, then the rest
+  if (view.role === 'donor') list.sort((a, b) => (b.match && !b.my_response) - (a.match && !a.my_response) || b.match - a.match);
+  res.json(list);
+});
+
+// The counts on the Requests tab and its Open / Fulfilled buttons, for the active mode:
+// requester = own open requests, donor = open requests they can help with, hospital / admin = all open
+app.get('/api/requests/counts', requireUser, async (req, res) => {
+  const view = await requestView(req);
+  const rows = await db.all(`SELECT r.id, r.user_id, r.city, r.blood_group, r.fulfilled FROM requests r
+    WHERE cancelled = 0 AND verification != 'rejected'${scopeSql(view.role)}`, ...scopeArgs(req));
+  const open = rows.filter((r) => !r.fulfilled);
+  res.json({
+    open: open.length, fulfilled: rows.length - open.length,
+    badge: view.role === 'donor' ? open.filter((r) => view.matches(r) && !view.answerOf(r.id)).length : open.length,
+  });
+});
+
+// Public (login page): the 3 newest open requests, ONLY group, city and time. No names, phones, hospitals or notes.
+app.get('/api/public/urgent', async (req, res) => {
+  res.json(await db.all(`SELECT blood_group, city, created_at FROM requests
+    WHERE fulfilled = 0 AND cancelled = 0 AND verification != 'rejected' ORDER BY id DESC LIMIT 3`));
 });
 
 function readRequest(body) {
@@ -145,8 +193,9 @@ app.post('/api/requests', requireRole('requester'), async (req, res) => {
       VALUES (?,?,?,?,?,?,?,?,?)`, r.patient, r.blood_group, r.city, r.hospital, r.phone, r.note, r.units, r.urgency, req.user.id)).lastInsertRowid;
     await logEvent(newId, req.user.id, 'Request posted', q);
     // tell donors in that city who can give to this patient
-    const donors = await q.all(`SELECT user_id FROM donors WHERE user_id IS NOT NULL AND ${SEARCHABLE} AND city = ?
-      AND blood_group IN (${marks(v.COMPAT[r.blood_group])})`, r.city, ...v.COMPAT[r.blood_group]);
+    // (never the person who posted it: one account can also be a donor)
+    const donors = await q.all(`SELECT user_id FROM donors WHERE user_id IS NOT NULL AND user_id != ? AND ${SEARCHABLE} AND city = ?
+      AND blood_group IN (${marks(v.COMPAT[r.blood_group])})`, req.user.id, r.city, ...v.COMPAT[r.blood_group]);
     for (const d of donors) await notify(d.user_id, `New ${r.blood_group} request in ${r.city}: ${r.patient} at ${r.hospital}.`, q);
     await logEvent(newId, null, `${donors.length} matching donor${donors.length === 1 ? '' : 's'} alerted`, q);
     return newId;

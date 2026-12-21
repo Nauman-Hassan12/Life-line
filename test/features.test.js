@@ -1,7 +1,7 @@
 // FILE: test/features.test.js  -  tests for the newer features and the role permissions (run with "npm test")
 // ---------------------------------------------------------------------------------------------------------
 // What this file contains: request verification + timeline, saved donors, search history, sharing,
-// the donor certificate, eligibility reminders, hospitals (approval, inventory, appointments, verified
+// the donor certificate, eligibility reminders, hospitals (approval, shortage alerts, appointments, verified
 // donations), campaigns, the admin audit log, and "attack" checks: changing ids, calling other roles'
 // routes, registering as admin. Uses a temporary database, so blood.db is never touched.
 const { test, before, after } = require('node:test');
@@ -29,14 +29,15 @@ test('nobody can register as admin; hospitals start unapproved and are locked ou
   assert.strictEqual((await guest('/api/auth/register', 'POST', h.requesterForm({ role: 'admin' }))).status, 400);
   const bank = await h.signUp(hospitalForm());
   assert.strictEqual(bank.user.role, 'hospital');
-  assert.strictEqual((await bank('/api/org/inventory', 'PUT', { blood_group: 'O+', units: 5 })).status, 403);
-  assert.match((await bank('/api/org/inventory', 'PUT', { blood_group: 'O+', units: 5 })).data.error, /waiting for approval/);
+  const alert = { groups: ['O+'], level: 'low' };
+  assert.strictEqual((await bank('/api/org/alerts', 'POST', alert)).status, 403);
+  assert.match((await bank('/api/org/alerts', 'POST', alert)).data.error, /waiting for approval/);
   assert.strictEqual((await bank('/api/campaigns', 'POST', {})).status, 403);
   // only an admin can approve, never the hospital itself or another user
   assert.strictEqual((await bank(`/api/admin/orgs/${bank.user.id}/approve`, 'PUT', { approved: true })).status, 403);
   assert.strictEqual((await requester(`/api/admin/orgs/${bank.user.id}/approve`, 'PUT', { approved: true })).status, 403);
   assert.strictEqual((await admin(`/api/admin/orgs/${bank.user.id}/approve`, 'PUT', { approved: true })).status, 200);
-  assert.strictEqual((await bank('/api/org/inventory', 'PUT', { blood_group: 'O+', units: 5 })).status, 200);
+  assert.strictEqual((await bank('/api/org/alerts', 'POST', alert)).status, 201);
   // bad hospital sign-ups
   assert.strictEqual((await guest('/api/auth/register', 'POST', hospitalForm({ org_type: 'clinic' }))).status, 400);
   assert.strictEqual((await guest('/api/auth/register', 'POST', hospitalForm({ address: '<b>x</b>' }))).status, 400);
@@ -195,19 +196,35 @@ test('appointments: donors book, only that hospital confirms, which verifies the
   assert.strictEqual((await d('/api/me/dashboard')).data.donations.find((x) => x.date === '2024-01-10').verified_by, null);
 });
 
-test('inventory: each hospital manages only its own stock', async () => {
-  assert.strictEqual((await hospital('/api/org/inventory', 'PUT', { blood_group: 'AB-', units: 9 })).status, 200);
-  assert.strictEqual((await hospital('/api/org/inventory', 'PUT', { blood_group: 'AB-', units: -1 })).status, 400);
-  assert.strictEqual((await hospital('/api/org/inventory', 'PUT', { blood_group: 'Z', units: 1 })).status, 400);
-  assert.strictEqual((await donor('/api/org/inventory', 'PUT', { blood_group: 'AB-', units: 0 })).status, 403);
-  assert.strictEqual((await requester('/api/org/inventory', 'PUT', { blood_group: 'AB-', units: 0 })).status, 403);
-  assert.strictEqual((await admin('/api/org/inventory', 'PUT', { blood_group: 'AB-', units: 0 })).status, 403);
-  assert.strictEqual((await requester('/api/org/dashboard')).status, 403);
-  const inv = (await hospital('/api/org/dashboard')).data.inventory;
-  assert.strictEqual(inv.find((x) => x.blood_group === 'AB-').units, 9);
+test('shortage alerts: only approved hospitals, matching donors alerted, cancel and 72-hour expiry', async () => {
+  const d = await h.signUp(h.donorForm({ blood_group: 'O-', city: 'Islamabad' }));       // O- can give to everyone
+  const far = await h.signUp(h.donorForm({ blood_group: 'O-', city: 'Karachi' }));       // other city
+  const ab = await h.signUp(h.donorForm({ blood_group: 'AB+', city: 'Islamabad' }));     // cannot give to B-
+  const notes = async (c) => (await c('/api/me/dashboard')).data.notifications.filter((n) => /needs B- blood/.test(n.message)).length;
+  assert.strictEqual((await hospital('/api/org/alerts', 'POST', { groups: [], level: 'low' })).status, 400);
+  assert.strictEqual((await hospital('/api/org/alerts', 'POST', { groups: ['B-'], level: 'severe' })).status, 400);
+  for (const c of [donor, requester, admin]) assert.strictEqual((await c('/api/org/alerts', 'POST', { groups: ['B-'], level: 'low' })).status, 403);
+  const posted = await hospital('/api/org/alerts', 'POST', { groups: ['B-'], level: 'critical', note: 'Two surgeries today' });
+  assert.strictEqual(posted.status, 201);
+  assert.deepStrictEqual([await notes(d), await notes(far), await notes(ab)], [1, 0, 0]);
+  assert.ok((await d('/api/me/dashboard')).data.shortages.some((a) => a.id === posted.data.id));
+  assert.ok((await admin('/api/admin/overview')).data.shortages.some((a) => a.id === posted.data.id));
+  assert.ok((await hospital('/api/org/dashboard')).data.alerts.some((a) => a.id === posted.data.id));
+  assert.strictEqual((await hospital('/api/org/dashboard')).data.inventory, undefined);   // no stock tracking any more
+  // another hospital cannot cancel it; the owner can, and then it is gone everywhere
   const bank = await h.signUp(hospitalForm());
   await admin(`/api/admin/orgs/${bank.user.id}/approve`, 'PUT', { approved: true });
-  assert.strictEqual((await bank('/api/org/dashboard')).data.inventory.length, 0);  // does not see Shifa's stock
+  assert.strictEqual((await bank(`/api/org/alerts/${posted.data.id}/cancel`, 'PUT')).status, 404);
+  assert.strictEqual((await hospital(`/api/org/alerts/${posted.data.id}/cancel`, 'PUT')).status, 200);
+  assert.ok(!(await d('/api/me/dashboard')).data.shortages.some((a) => a.id === posted.data.id));
+  assert.ok(!(await admin('/api/admin/overview')).data.shortages.some((a) => a.id === posted.data.id));
+  // expiry: an alert older than 72 hours disappears by itself
+  const second = (await hospital('/api/org/alerts', 'POST', { groups: ['A+'], level: 'low' })).data.id;
+  const row = await h.db.get(`SELECT (julianday(expires_at) - julianday(created_at)) * 24 AS hours FROM shortage_alerts WHERE id = ?`, second);
+  assert.strictEqual(Math.round(row.hours), 72);
+  await h.db.run(`UPDATE shortage_alerts SET expires_at = datetime('now', '-1 minute') WHERE id = ?`, second);
+  assert.ok(!(await hospital('/api/org/dashboard')).data.alerts.some((a) => a.id === second));
+  assert.ok(!(await admin('/api/admin/overview')).data.shortages.some((a) => a.id === second));
 });
 
 test('campaigns: hospitals/admins create, donors register, organizers manage, status follows the date', async () => {
@@ -245,7 +262,7 @@ test('admin: analytics and audit log of admin and hospital actions; other roles 
   const o = (await admin('/api/admin/overview')).data;
   assert.ok(o.by_group.length && o.by_city.length && o.stats.pending_verification >= 0);
   const actions = o.audit.map((a) => a.action);
-  for (const a of ['organization approved', 'request verified', 'campaign created', 'campaign removed', 'appointment completed', 'inventory'])
+  for (const a of ['organization approved', 'request verified', 'campaign created', 'campaign removed', 'appointment completed', 'shortage alert posted'])
     assert.ok(actions.includes(a), a);
   for (const c of [donor, requester, hospital]) {
     assert.strictEqual((await c('/api/admin/overview')).status, 403);

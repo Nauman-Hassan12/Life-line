@@ -7,19 +7,21 @@
 //     "Create account" button
 //   - Log in page: "Log in" button, "Forgot password?" link, "Send reset link" button,
 //     "Save new password" form, "Create an account" link, the "Quick demo login" buttons
-//     (Donor / Requester / Admin) and the live numbers on the left
-//   - "Log out" button in the top bar
+//     (Donor / Requester / Hospital / Admin) and the newest open requests on the left (group, city, time)
+//   - Top-bar account menu (keyboard and screen-reader friendly): "My profile", "Switch to Donor / Requester
+//     mode" or "Also request blood" / "Also become a donor" (pop-up), "Log out"
+//   - My profile page: details, eligibility, donation history, "Pause alerts", "Edit profile",
+//     "Change password", "Download certificate"
 //   - Report pop-up: "Send report" and "Cancel" buttons
 //   - Dashboard (one page, different for each role):
-//      * banner at the top (red = donor, blue = requester, dark = admin) with the most important
-//        news and quick buttons ("See matching requests", "+ Post a request", "Check reports" ...)
-//      * "how it works" strip: the 4 steps that connect the roles, your own steps marked "You"
-//       * everyone: account details, notifications ("Mark all read"),
-//         "Edit profile" and "Change password" forms, "Send the link again" (verify email)
+//      * the same red banner for every role, with the most important news (donors: eligibility and
+//        missing date of birth) and quick buttons ("See matching requests", "+ Post a request", ...)
+//       * everyone: account details, notifications ("Mark all read"; donors also "⚙ Reminder settings"),
+//         "Send the link again" (verify email)
 //       * donor: eligibility, "Pause / Resume" availability button, "Add donation" form,
 //         donation history, matching requests with "I can donate" / "Decline" buttons
 //       * requester: "Post a request" button, my requests with accepted donors,
-//         "Edit", "Mark fulfilled", "Reopen", "Cancel" buttons
+//         "Confirm donor", "Edit", "Mark fulfilled", "Reopen", "Cancel" buttons
 //       * admin: statistics and the Users / Requests / Reports / Email outbox tabs with
 //         "Suspend", "Re-activate", "Mark reviewed", "Resolve" buttons
 //   - Hospital sign up and dashboard (teal) and the newer admin tabs (Verify requests, Hospitals,
@@ -47,11 +49,97 @@ const ROLE_NAMES = { donor: 'Donor', requester: 'Requester', hospital: 'Hospital
 function updateNav() {
   document.querySelectorAll('.guest').forEach((el) => (el.hidden = !!me));
   document.querySelectorAll('.member').forEach((el) => (el.hidden = !me));
-  // small "who am I" chip in the top bar: first letter, first name and role
-  $('userChip').innerHTML = me ? `<b class="avatar ${me.role}">${esc(me.name[0])}</b>
+  // the user button in the top bar: first letter, first name and the ACTIVE mode; it opens the account menu
+  $('userChip').innerHTML = me ? `<b class="avatar">${esc(me.name[0])}</b>
     <span>${esc(me.name.split(' ')[0])}<small>${ROLE_NAMES[me.role]}</small></span>` : '';
+  $('userChip').setAttribute('aria-label', me ? `Account menu: ${me.name}, ${ROLE_NAMES[me.role]} mode` : 'Account menu');
+  $('userMenu').innerHTML = me ? menuItems() : '';
+  $('reqTabLabel').textContent = me?.role === 'requester' ? 'My requests' : me?.role === 'donor' ? 'Blood requests' : 'Requests';
+  closeMenu(false);
   if (!me) lastNotifId = null;
 }
+
+// ---------- account menu: My profile, switch mode (or turn the other mode on), Log out ----------
+function menuItems() {
+  let mode = '';
+  if (me.modes) {                                   // personal accounts only (not hospital / admin)
+    const other = me.role === 'donor' ? 'requester' : 'donor';
+    mode = me.modes[other]
+      ? `<button type="button" role="menuitem" data-menu="mode" data-mode="${other}">Switch to ${ROLE_NAMES[other]} mode</button>`
+      : other === 'requester' ? '<button type="button" role="menuitem" data-menu="enable-requester">Also request blood</button>'
+      : '<button type="button" role="menuitem" data-menu="enable-donor">Also become a donor</button>';
+  }
+  return `<p class="menu-note">${esc(me.email)}</p>
+    <a role="menuitem" href="#profile">My profile</a>${mode}<hr>
+    <button type="button" role="menuitem" id="logoutBtn" data-menu="logout">Log out</button>`;
+}
+const menuOpen = () => !$('userMenu').hidden;
+function openMenu() {
+  $('userMenu').hidden = false;
+  $('userChip').setAttribute('aria-expanded', 'true');
+  $('userMenu').querySelector('[role=menuitem]')?.focus();
+}
+function closeMenu(focusButton = true) {
+  if (!menuOpen()) return;
+  $('userMenu').hidden = true;
+  $('userChip').setAttribute('aria-expanded', 'false');
+  if (focusButton) $('userChip').focus();
+}
+$('userChip').onclick = () => (menuOpen() ? closeMenu() : openMenu());
+document.addEventListener('click', (e) => { if (menuOpen() && !e.target.closest('.user-menu')) closeMenu(false); });
+document.addEventListener('keydown', (e) => {
+  if (!menuOpen()) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeMenu(); }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {             // move between the menu items
+    e.preventDefault();
+    const items = [...$('userMenu').querySelectorAll('[role=menuitem]')];
+    const i = items.indexOf(document.activeElement);
+    items[(i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length].focus();
+  }
+});
+$('userMenu').addEventListener('click', async (e) => {
+  const item = e.target.closest('[role=menuitem]');
+  if (!item) return;
+  closeMenu(false);
+  const action = item.dataset.menu;
+  try {
+    if (action === 'logout') return logOut();
+    if (action === 'enable-donor') return openBecomeDonor();
+    if (action === 'mode' || action === 'enable-requester') {
+      const res = action === 'mode' ? await api('/api/me/mode', 'POST', { mode: item.dataset.mode }) : await api('/api/me/enable-requester', 'POST');
+      me = res.user;
+      updateNav();
+      toast(action === 'mode' ? `You are now in ${ROLE_NAMES[me.role]} mode.` : 'Requester mode is on. You can post a request now.');
+      location.hash = 'dashboard';
+      route();
+      refreshAll();
+    }
+  } catch (err) { toast(err.message, true); }
+});
+
+function openBecomeDonor() {
+  $('becomeDonorForm').reset();
+  $('becomeDonorError').textContent = '';
+  $('bd_group').innerHTML = '<option value="">Choose</option>' + GROUPS.map((g) => `<option>${g}</option>`).join('');
+  $('bd_last').max = localToday();
+  $('becomeDonorDialog').showModal();
+}
+$('becomeDonorForm').onsubmit = (e) => {
+  e.preventDefault();
+  if (!formOk(e.target, $('becomeDonorError'))) return;
+  busy(e.submitter || e.target.querySelector('.btn:not(.ghost)'), async () => {
+    try {
+      me = (await api('/api/me/enable-donor', 'POST', { blood_group: $('bd_group').value, city: $('bd_city').value,
+        date_of_birth: $('bd_dob').value, last_donation: $('bd_last').value })).user;
+      $('becomeDonorDialog').close();
+      updateNav();
+      toast('Your donor profile is ready. You are now in Donor mode.');
+      location.hash = 'dashboard';
+      route();
+      refreshAll();
+    } catch (err) { $('becomeDonorError').textContent = err.message; }
+  });
+};
 
 function setUnread(n) {
   $('notifBadge').hidden = !n;
@@ -98,7 +186,7 @@ $('donorForm').onsubmit = (e) => {
         role, name: $('d_name').value, email: $('d_email').value, phone: $('d_phone').value,
         password: $('d_password').value, confirm: $('d_confirm').value,
       };
-      if (role === 'donor') Object.assign(body, { blood_group: $('d_group').value, city: $('d_city').value, last_donation: $('d_last').value });
+      if (role === 'donor') Object.assign(body, { blood_group: $('d_group').value, city: $('d_city').value, last_donation: $('d_last').value, date_of_birth: $('d_dob').value });
       if (role === 'hospital') Object.assign(body, { org_type: $('o_type').value, city: $('o_city').value, address: $('o_address').value });
       const res = await api('/api/auth/register', 'POST', body);
       me = res.user;
@@ -133,14 +221,13 @@ document.querySelectorAll('[data-demo]').forEach((b) => (b.onclick = () => {
   $('loginForm').requestSubmit();
 }));
 
-// Live numbers on the login page (these totals are public, no phone numbers)
-async function loadPublicStats() {
+// Login page: the newest open requests (only blood group, city and time come from the server)
+async function loadLiveRequests() {
   try {
-    const s = await api('/api/stats');
-    $('publicStats').innerHTML = `<div><b>${s.donors}</b><span>donors</span></div>
-      <div><b>${s.available}</b><span>can donate today</span></div>
-      <div><b>${s.requests}</b><span>open requests</span></div>`;
-  } catch { /* the page works without them */ }
+    const list = await api('/api/public/urgent');
+    $('liveRequests').innerHTML = list.length ? list.map((r) => `<li><b>${esc(r.blood_group)}</b><span>${esc(r.city)}</span>
+      <small>Posted ${timeAgo(r.created_at)}</small></li>`).join('') : '<li class="muted-light">No open requests right now.</li>';
+  } catch { $('liveRequests').innerHTML = '<li class="muted-light">Live requests could not be loaded.</li>'; }
 }
 document.querySelectorAll('[data-back-login]').forEach((b) => (b.onclick = () => showLoginForm('loginForm')));
 
@@ -204,14 +291,15 @@ function openAccountLink(hash) {
   return me ? 'dashboard' : 'login';
 }
 
-$('logoutBtn').onclick = async () => {
+async function logOut() {
   try { await api('/api/auth/logout', 'POST'); } catch { /* still log out here */ }
   me = null;
   dash = adminData = null;
   updateNav();
   toast('You are logged out.');
   location.hash = 'login';
-};
+  loadLiveRequests();
+}
 
 // ---------- report a donor or request ----------
 let reportTarget = null;
@@ -268,7 +356,7 @@ function renderDashboard() {
   const unread = dash.notifications.filter((n) => !n.is_read).length;
   setUnread(unread);
 
-  let html = `${banner(u)}${flowStrip(u.role)}
+  let html = `${banner(u)}
     <div class="dash-grid">
       <section class="card">
         <h3>My account</h3>
@@ -283,24 +371,14 @@ function renderDashboard() {
             ${lastVerifyLink ? `<br><span class="muted">Demo mode (no email service connected):</span> <a href="${esc(lastVerifyLink.slice(lastVerifyLink.indexOf('#')))}">Verify now</a>` : ''}
             <br><button class="link" data-dact="resend">Send a new verification link</button>
           </div>`}
-        <div class="actions">
-          <button data-dact="toggle" data-target="profileForm">Edit profile</button>
-          <button data-dact="toggle" data-target="passwordForm">Change password</button>
-        </div>
-        ${profileForm(u)}
-        <form id="passwordForm" class="form mini" novalidate hidden>
-          <label for="c_current">Current password</label><input id="c_current" type="password" required maxlength="64" autocomplete="current-password">
-          <label for="c_password">New password</label><input id="c_password" type="password" required minlength="8" maxlength="64" data-strong autocomplete="new-password">
-          <label for="c_confirm">Confirm new password</label><input id="c_confirm" type="password" required maxlength="64" data-confirm="c_password" autocomplete="new-password">
-          <p class="form-error" id="passwordError" role="alert"></p>
-          <button class="btn">Save new password</button>
-        </form>
+        <div class="actions"><a href="#profile">Edit profile or password</a></div>
       </section>
       <section class="card">
         <div class="section-head small-head"><h3>Notifications</h3>${unread ? '<button class="link" data-dact="read">Mark all read</button>' : ''}</div>
         ${dash.notifications.length ? `<ul class="list">${dash.notifications.map((n) =>
           `<li class="${n.is_read ? '' : 'unread'}">${esc(n.message)}<span class="muted"> · ${timeAgo(n.created_at)}</span></li>`).join('')}</ul>`
           : '<p class="muted">No notifications yet.</p>'}
+        ${u.role === 'donor' && dash.donor ? reminderSettings(dash.donor) : ''}
       </section>
     </div>`;
 
@@ -318,13 +396,13 @@ function banner(u) {
   const roleName = { donor: 'Donor', requester: 'Requester', hospital: 'Hospital / blood bank', admin: 'Administrator' }[u.role];
   let line = '';
   let buttons = '';
+  let warning = '';
   if (u.role === 'donor' && dash.donor) {
     const d = dash.donor;
     const waiting = dash.incoming.filter((r) => !r.my_response).length;
-    line = !d.available ? 'You are paused, so people who need blood cannot find you right now.'
-      : !d.eligible ? `Thank you for donating! You can donate again on ${fmtDate(d.next_date)}.`
-      : waiting ? `You can donate today, and ${plural(waiting, 'request')} near you ${waiting === 1 ? 'needs' : 'need'} your answer.`
-      : 'You can donate today. We will alert you when someone near you needs your blood group.';
+    line = `${eligibilityLine(d)} ${!d.available ? 'Your alerts are paused, so people who need blood cannot find you right now.'
+      : d.can_donate && waiting ? `${plural(waiting, 'request')} near you ${waiting === 1 ? 'needs' : 'need'} your answer.` : ''}`;
+    warning = ageWarning(d);
     buttons = `<button class="btn small light" data-dact="scroll" data-target="incomingBox">See matching requests</button>
       <a class="btn small outline" href="#requests">All requests</a>`;
   }
@@ -338,45 +416,54 @@ function banner(u) {
   }
   if (u.role === 'hospital' && orgData?.org) {
     const booked = (orgData.appointments || []).filter((a) => a.status === 'booked').length;
+    const alerts = (orgData.alerts || []).length;
     line = !orgData.org.approved ? 'Your organization is waiting for an administrator to approve it.'
-      : `${plural(booked, 'donor appointment')} booked. Keep your blood stock up to date so admins see shortages.`;
-    buttons = `<a class="btn small light" href="#campaigns">Campaigns</a><a class="btn small outline" href="#requests">Requests</a>`;
+      : `${plural(booked, 'donor appointment')} booked and ${plural(alerts, 'active shortage alert')}. Post an alert when you urgently need a blood group.`;
+    buttons = orgData.org.approved ? `<button class="btn small light" data-dact="scroll" data-target="shortageBox">Post a shortage alert</button>
+      <button class="btn small outline" data-fact="start-campaign">Start a campaign</button>` : '';
   }
   if (u.role === 'admin' && adminData) {
     const s = adminData.stats;
-    line = `${plural(s.pending_verification, 'request')} to verify, ${plural(s.pending_orgs, 'organization')} to approve and ${plural(s.open_reports, 'open report')}.`;
+    line = `${plural(s.pending_verification, 'request')} to verify, ${plural(s.pending_orgs, 'organization')} to approve, ${plural(adminData.shortages.length, 'active shortage alert')} and ${plural(s.open_reports, 'open report')}.`;
     buttons = `<button class="btn small light" data-dact="admin-tab" data-tab="verify">Verify requests</button>
       <button class="btn small outline" data-dact="admin-tab" data-tab="reports">Check reports</button>
       <button class="btn small outline" data-dact="admin-tab" data-tab="users">Manage accounts</button>`;
   }
   return `
-    <section class="banner ${u.role}">
+    <section class="banner">
       <div>
         <span class="banner-role">${roleName} <span class="live" title="This page updates by itself every 15 seconds">Live</span></span>
         <h2>Hello, ${esc(u.name)}</h2>
         <p>${line}</p>
+        ${warning}
       </div>
       <div class="banner-actions">${buttons}</div>
     </section>`;
 }
 
-// The four steps that connect the roles; the steps done by this user are marked "You"
-function flowStrip(role) {
-  const steps = [
-    ['requester', 'Requester posts a request'],
-    ['system', 'Matching donors get an alert'],
-    ['donor', 'Donor taps "I can donate"'],
-    ['requester', 'Requester calls and marks it fulfilled'],
-  ];
-  return `
-    <ol class="flow ${role}">
-      ${steps.map(([who, text], i) => `<li class="${who === role ? 'yours' : ''}"><b>${i + 1}</b><span>${text}</span>${who === role ? '<em>You</em>' : ''}</li>`).join('')}
-      <li class="${role === 'admin' ? 'yours' : ''} admin-step"><b>★</b><span>Admin keeps every step safe</span>${role === 'admin' ? '<em>You</em>' : ''}</li>
-    </ol>`;
+// Eligibility in one sentence (the server works it out: 90-day rule and age 18-60)
+function eligibilityLine(d) {
+  if (d.age_status === 'aged_out') return 'Age limit reached: thank you for your past donations.';
+  if (d.age_status !== 'ok') return '';
+  return d.eligible ? 'You are eligible to donate now.' : `You can donate again on ${fmtDate(d.next_date)}.`;
 }
+const ageWarning = (d) => d.age_status === 'missing'
+  ? '<p class="warn" role="status">Please add your date of birth to stay visible to people who need blood. <a href="#profile">Add it on My profile</a></p>'
+  : d.age_status === 'too_young' ? '<p class="warn" role="status">Donors must be 18 to 60 years old, so you are not shown in search yet.</p>' : '';
 
-function profileForm(u) {
-  const donor = u.role === 'donor' && dash.donor;
+// Reminder settings, inside the Notifications card behind the "⚙ Reminder settings" control
+const reminderSettings = (d) => `
+  <details class="gear"><summary aria-label="Reminder settings">⚙ Reminder settings</summary>
+    <form id="reminderForm" class="form mini" novalidate>
+      <label class="check"><input type="checkbox" id="rm_on" ${d.reminders ? 'checked' : ''}> Remind me before I can donate again</label>
+      <label for="rm_days">How early</label>
+      <select id="rm_days">${[3, 7, 14].map((n) => `<option value="${n}" ${d.remind_days === n ? 'selected' : ''}>${n} days before</option>`).join('')}</select>
+      <p class="form-error" id="reminderError" role="alert"></p>
+      <button class="btn small">Save</button>
+    </form>
+  </details>`;
+
+function profileForm(u, donor) {
   return `
     <form id="profileForm" class="form mini" novalidate hidden>
       <label for="p_name">Full name</label>
@@ -386,9 +473,12 @@ function profileForm(u) {
       <input id="p_phone" type="tel" value="${esc(u.phone || '')}" ${u.role === 'admin' ? '' : 'required'} maxlength="20" pattern="(\\+92[ \\-]?|0)3[0-9]{2}[ \\-]?[0-9]{7}" title="Pakistani mobile number: 11 digits starting with 03, like 0300-1234567">
       ${donor ? `
         <div class="row">
-          <div><label for="p_group">Blood group</label><select id="p_group" required>${GROUPS.map((g) => `<option ${g === dash.donor.blood_group ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
-          <div><label for="p_city">City</label><select id="p_city" data-cities="Choose your city" data-value="${esc(dash.donor.city)}" required></select></div>
-        </div>` : ''}
+          <div><label for="p_group">Blood group</label><select id="p_group" required>${GROUPS.map((g) => `<option ${g === donor.blood_group ? 'selected' : ''}>${g}</option>`).join('')}</select></div>
+          <div><label for="p_city">City</label><select id="p_city" data-cities="Choose your city" data-value="${esc(donor.city)}" required></select></div>
+        </div>
+        <label for="p_dob">Date of birth <span class="muted">(only you can see this)</span></label>
+        <input type="date" id="p_dob" value="${esc(donor.date_of_birth || '')}" required data-dob aria-describedby="p_dobHint">
+        <p id="p_dobHint" class="hint">Donors must be 18 to 60 years old.</p>` : ''}
       <p class="form-error" id="profileError" role="alert"></p>
       <button class="btn">Save profile</button>
     </form>`;
@@ -398,7 +488,7 @@ function profileForm(u) {
 let cityList = [];
 async function fillCitySelects() {
   if (!cityList.length) { try { cityList = await api('/api/cities'); } catch { return; } }
-  document.querySelectorAll('#dash select[data-cities]').forEach((sel) => {
+  document.querySelectorAll('#dash select[data-cities], #profileView select[data-cities]').forEach((sel) => {
     sel.innerHTML = `<option value="">${esc(sel.dataset.cities)}</option>` + cityList.map((c) => `<option>${esc(c)}</option>`).join('');
     sel.value = sel.dataset.value || '';
   });
@@ -407,7 +497,8 @@ async function fillCitySelects() {
 function donorSections() {
   const d = dash.donor;
   if (!d) return '<p class="empty">Donor profile not found.</p>';
-  const status = !d.available ? '<span class="badge wait">Paused: hidden from search</span>'
+  const status = d.age_status !== 'ok' ? '<span class="badge wait">Not shown in search</span>'
+    : !d.available ? '<span class="badge wait">Paused: hidden from search</span>'
     : d.eligible ? '<span class="badge ok">Can donate today</span>'
     : `<span class="badge wait">Can donate again on ${fmtDate(d.next_date)}</span>`;
   const answer = (r) => r.my_response ? `<span class="badge ${r.my_response === 'accepted' ? 'ok' : 'wait'}">You ${r.my_response}</span>` : '';
@@ -444,9 +535,10 @@ function donorSections() {
               <b>${esc(r.patient)}</b> · ${esc(r.hospital)} <span class="muted">· ${timeAgo(r.created_at)}</span>
               <div>${urgencyBadge(r)} <span class="badge match">${unitsText(r)}</span> ${verifyBadge(r)}</div>
               ${r.note ? `<p class="small">${esc(r.note)}</p>` : ''}
-              ${answer(r)}${r.my_response === 'accepted' ? '<p class="small good">The requester can now see your name and number.</p>' : ''}
+              ${answer(r)}${r.confirmed_at ? '<p class="small good">✔ The requester confirmed you. Please call them to arrange the donation.</p>'
+                : r.my_response === 'accepted' ? '<p class="small good">The requester can now see your name and number. You get their contact once they confirm you.</p>' : ''}
               <div class="actions">
-                <a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>
+                ${r.phone ? `<a class="call" href="tel:${esc(r.phone)}">Call ${esc(r.phone)}</a>` : ''}
                 ${r.my_response !== 'accepted' ? `<button data-dact="respond" data-id="${r.id}" data-status="accepted">I can donate</button>` : ''}
                 ${r.my_response !== 'declined' ? `<button data-dact="respond" data-id="${r.id}" data-status="declined">Decline</button>` : ''}
               </div>
@@ -456,16 +548,16 @@ function donorSections() {
         ${dash.responses.length ? `<ul class="list">${dash.responses.map((r) => `<li>
             <span class="badge ${r.status === 'accepted' ? 'ok' : 'wait'}">${r.status === 'accepted' ? 'Accepted' : 'Declined'}</span>
             ${esc(r.patient)} (${esc(r.blood_group)}) · ${esc(r.hospital)}, ${esc(r.city)}
+            ${r.confirmed_at ? `<span class="confirmed">· ✔ confirmed, contact ${esc(r.phone)}</span>` : ''}
             ${r.cancelled ? '<span class="muted">· cancelled</span>' : r.fulfilled ? '<span class="muted">· fulfilled</span>' : ''}</li>`).join('')}</ul>`
           : '<p class="muted">You have not answered any requests yet.</p>'}
       </section>
     </div>`;
 }
 
-function requesterSections() {
-  const active = dash.requests.filter((r) => !r.fulfilled && !r.cancelled);
-  const past = dash.requests.filter((r) => r.fulfilled || r.cancelled);
-  const card = (r) => `
+// One of my requests (requester mode): progress, donors who said "I can donate" with Confirm, actions.
+// Used on the dashboard and on the My requests tab.
+const requestCard = (r) => `
     <div class="req">
       <b class="pill">${esc(r.blood_group)}</b>
       <div>
@@ -479,8 +571,10 @@ function requesterSections() {
         ${r.accepted.length ? `<div class="helpers">${r.accepted.map((a) => `
           <div class="helper">
             <b class="avatar">${esc(a.blood_group)}</b>
-            <div><strong>${esc(a.name)}</strong><span class="small">can donate · said yes ${timeAgo(a.updated_at)}</span></div>
+            <div><strong>${esc(a.name)}</strong><span class="small">can donate · said yes ${timeAgo(a.updated_at)}</span>
+              ${a.confirmed_at ? '<span class="confirmed">✔ Confirmed: they now have your contact number</span>' : ''}</div>
             <div class="actions">
+              ${!a.confirmed_at && !r.fulfilled && !r.cancelled ? `<button data-fact="confirm" data-id="${r.id}" data-donor="${a.donor_id}">Confirm donor</button>` : ''}
               <a class="call" href="tel:${esc(a.phone)}">Call ${esc(a.phone)}</a>
               <a class="wa" href="${esc(waLink(a.phone, `Assalam o Alaikum ${a.name}, thank you for accepting the LifeLine request for ${r.patient} at ${r.hospital}.`))}" target="_blank" rel="noopener">WhatsApp</a>
             </div>
@@ -497,6 +591,11 @@ function requesterSections() {
         </div>
       </div>
     </div>`;
+
+function requesterSections() {
+  const active = dash.requests.filter((r) => !r.fulfilled && !r.cancelled);
+  const past = dash.requests.filter((r) => r.fulfilled || r.cancelled);
+  const card = requestCard;
   return `
     <section class="card">
       <div class="section-head small-head"><h3>My active requests</h3><button class="btn small" data-act="post">Post a request</button></div>
@@ -513,7 +612,7 @@ function adminSections() {
   const stat = (n, label, tone = '') => `<div class="tile ${tone}"><b>${n}</b><span>${label}</span></div>`;
   const tabs = [['verify', `Verify requests (${s.pending_verification})`], ['users', `Accounts (${a.users.length})`],
     ['orgs', `Hospitals (${s.pending_orgs} waiting)`], ['requests', `Requests (${a.requests.length})`],
-    ['reports', `Reports (${s.open_reports} open)`], ['campaigns', `Campaigns (${a.campaigns.length})`],
+    ['reports', `Reports (${s.open_reports} open)`], ['shortages', `Shortage alerts (${a.shortages.length})`], ['campaigns', `Campaigns (${a.campaigns.length})`],
     ['analytics', 'Analytics'], ['audit', 'Audit log'], ['outbox', 'Email outbox']];
   let body = adminExtraTab(a, adminTab);
   if (adminTab === 'users') body = `<div class="table-wrap"><table class="data">
@@ -568,6 +667,76 @@ function adminSections() {
     </section>`;
 }
 
+// ---------- My profile page (own data only, from /api/me/profile) ----------
+let profileData = null;
+async function loadProfile() {
+  if (!me) return;
+  $('profileView').innerHTML = '<div class="skeleton"></div>';
+  try {
+    profileData = await api('/api/me/profile');
+    renderProfile();
+  } catch (err) { $('profileView').innerHTML = errorBox(err.message); }
+}
+function renderProfile() {
+  const { user: u, donor: d, donations } = profileData;
+  const eligibility = !d ? '' : d.age_status === 'aged_out' ? '<span class="badge wait">Age limit reached: thank you for your past donations.</span>'
+    : d.age_status === 'missing' ? '<span class="badge wait">Date of birth missing</span>'
+    : d.age_status === 'too_young' ? '<span class="badge wait">Not old enough yet</span>'
+    : d.eligible ? '<span class="badge ok">Eligible now</span>' : `<span class="badge wait">Can donate again on ${fmtDate(d.next_date)}</span>`;
+  $('profileView').innerHTML = `
+    <div class="section-head"><h2>My profile</h2><a class="btn small ghost" href="#dashboard">Back to dashboard</a></div>
+    <div class="dash-grid">
+      <section class="card">
+        <div class="profile-head">
+          ${d ? `<div class="big">${esc(d.blood_group)}</div>` : `<b class="avatar">${esc(u.name[0])}</b>`}
+          <div><h3>${esc(u.name)}</h3><p class="muted">${u.account_id}${d ? ` · Donor ID D-${String(d.id).padStart(5, '0')}` : ''}</p>${eligibility}</div>
+        </div>
+        ${d ? ageWarning(d) : ''}
+        <dl class="facts">
+          ${d ? `<dt>Blood group</dt><dd>${esc(d.blood_group)}</dd><dt>City</dt><dd>${esc(d.city)}</dd>
+                 <dt>Date of birth</dt><dd>${d.date_of_birth ? fmtDate(d.date_of_birth) : '<span class="muted">not added</span>'} <span class="muted">(private)</span></dd>` : ''}
+          <dt>Phone</dt><dd>${esc(u.phone || '-')}</dd>
+          <dt>Email</dt><dd>${esc(u.email)} ${statusBadge(u.email_verified, 'Verified', 'Not verified')}</dd>
+          <dt>Member since</dt><dd>${fmtDate(u.created_at.slice(0, 10))}</dd>
+          ${d ? `<dt>Last donation</dt><dd>${d.last_donation ? fmtDate(d.last_donation) : 'No donations recorded'}</dd>` : ''}
+        </dl>
+        ${d ? `<label class="check-row"><input type="checkbox" id="pauseAlerts" ${d.available ? '' : 'checked'}> Pause alerts <span class="muted">(hide me from search and requests)</span></label>` : ''}
+        <div class="actions">
+          <button data-dact="toggle" data-target="profileForm">Edit profile</button>
+          <button data-dact="toggle" data-target="passwordForm">Change password</button>
+          ${d ? '<a href="/api/me/certificate" target="_blank" rel="noopener">Download certificate</a>' : ''}
+          ${!d && u.modes ? '<button data-pact="become-donor">Also become a donor</button>' : ''}
+        </div>
+        ${profileForm(u, d)}
+        <form id="passwordForm" class="form mini" novalidate hidden>
+          <label for="c_current">Current password</label><input id="c_current" type="password" required maxlength="64" autocomplete="current-password">
+          <label for="c_password">New password</label><input id="c_password" type="password" required minlength="8" maxlength="64" data-strong autocomplete="new-password">
+          <label for="c_confirm">Confirm new password</label><input id="c_confirm" type="password" required maxlength="64" data-confirm="c_password" autocomplete="new-password">
+          <p class="form-error" id="passwordError" role="alert"></p>
+          <button class="btn">Save new password</button>
+        </form>
+      </section>
+      ${d ? `<section class="card">
+        <h3>Donation history</h3>
+        ${donations.length ? `<ul class="list">${donations.map((x) => `<li>${fmtDate(x.date)} ${x.verified_by
+          ? `<span class="badge ok">✔ verified by ${esc(x.verified_by)}</span>` : '<span class="muted">· self-reported</span>'}</li>`).join('')}</ul>`
+          : '<p class="muted">No donations recorded yet.</p>'}
+        <p class="small muted">The certificate shows your registration with LifeLine. It is not a medical certificate.</p>
+      </section>` : ''}
+    </div>`;
+  fillCitySelects();
+  setDobLimits();
+}
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'pauseAlerts') return;
+  try {
+    await api('/api/me/availability', 'PUT', { available: !e.target.checked });
+    toast(e.target.checked ? 'Alerts paused. You are hidden from search until you turn this off.' : 'Alerts are on again.');
+    loadProfile();
+  } catch (err) { e.target.checked = !e.target.checked; toast(err.message, true); }
+});
+document.addEventListener('click', (e) => { if (e.target.closest('[data-pact=become-donor]')) openBecomeDonor(); });
+
 // ---------- dashboard buttons ----------
 document.addEventListener('click', async (e) => {
   const b = e.target.closest('[data-dact]');
@@ -615,7 +784,7 @@ document.addEventListener('submit', (e) => {
     try {
       if (form.id === 'profileForm') {
         const body = { name: $('p_name').value, email: $('p_email').value, phone: $('p_phone').value };
-        if ($('p_group')) Object.assign(body, { blood_group: $('p_group').value, city: $('p_city').value });
+        if ($('p_group')) Object.assign(body, { blood_group: $('p_group').value, city: $('p_city').value, date_of_birth: $('p_dob').value });
         const res = await api('/api/me/profile', 'PUT', body);
         if (res.demo_verify_link) lastVerifyLink = res.demo_verify_link;
         toast(res.email_changed ? 'Profile saved. Please verify your new email address.' : 'Profile saved.');
@@ -628,7 +797,8 @@ document.addEventListener('submit', (e) => {
         await api('/api/me/donations', 'POST', { date: $('dn_date').value });
         toast('Donation added. Thank you for saving lives!');
       }
-      await loadDashboard();
+      if (form.id !== 'donationForm') { await loadMe(); await loadProfile(); }
+      else await loadDashboard();
       refreshAll();
     } catch (err) { errorBox.textContent = err.message; }
   });
@@ -640,7 +810,7 @@ document.addEventListener('submit', (e) => {
 // It never redraws while you are typing in a form or a pop-up is open.
 function busyTyping() {
   if (document.querySelector('dialog[open]')) return true;
-  if (document.activeElement?.closest('#dash form')) return true;
+  if (document.activeElement?.closest('#dash form, #profileView form')) return true;
   return [...document.querySelectorAll('#dash form')].some((f) => !f.hidden && f.id !== 'profileForm' &&
     [...f.querySelectorAll('input, select, textarea')].some((el) => el.value));
 }
@@ -649,6 +819,7 @@ setInterval(async () => {
   const tab = location.hash.slice(1);
   try {
     if (tab === 'dashboard') await loadDashboard();
+    else if (tab === 'profile') { /* forms on this page: nothing to refresh */ }
     else {
       const d = await api('/api/me/dashboard');           // only for the bell badge and pop-up messages
       setUnread(d.notifications.filter((n) => !n.is_read).length);
@@ -657,13 +828,14 @@ setInterval(async () => {
     loadStats().catch(() => {});
     if (tab === 'requests') loadRequests();
     if (tab === 'campaigns') loadCampaigns();
+    loadCounts();
   } catch { /* try again next time */ }
 }, 15000);
 
 // ---------- start the app ----------
 (async () => {
   loadCities().catch(() => toast('Cannot reach the server. Is it running?', true));
-  loadPublicStats();
+  loadLiveRequests();
   await loadMe();
   route();
   refreshAll();

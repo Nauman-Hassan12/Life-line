@@ -12,6 +12,7 @@
 //   - pastDate()  a real date, not in the future, not before 1950
 //   - id()        positive whole numbers only
 //   - text(), oneOf(), int(), groups(), futureDate(), futureDateTime() for the newer forms
+//   - dateOfBirth(), ageOn(), ageStatus(): the donor age rule (MIN_DONOR_AGE 18 to MAX_DONOR_AGE 60)
 //   - GROUPS, COMPAT (who can give blood to whom), CITIES
 // Each check returns the cleaned value or throws an Invalid error that becomes a 400 message.
 // The server never trusts the browser: everything is checked here again.
@@ -194,8 +195,36 @@ function futureDateTime(v, label = 'Date and time') {
   return v;
 }
 
+// ---------- donor age rule (the only place these numbers live) ----------
+const MIN_DONOR_AGE = 18;
+const MAX_DONOR_AGE = 60;
+const AGE_ERROR = `Donors must be between ${MIN_DONOR_AGE} and ${MAX_DONOR_AGE} years old.`;
+// Completed years between two YYYY-MM-DD dates (a 29 Feb birthday counts from 1 March in other years)
+function ageOn(dob, today) {
+  const [by, bm, bd] = dob.split('-').map(Number);
+  const [ty, tm, td] = today.split('-').map(Number);
+  return ty - by - (tm < bm || (tm === bm && td < bd) ? 1 : 0);
+}
+// 'ok' | 'missing' | 'too_young' | 'aged_out' for a stored date of birth
+function ageStatus(dob, today) {
+  if (!dob) return 'missing';
+  const age = ageOn(dob, today);
+  return age < MIN_DONOR_AGE ? 'too_young' : age > MAX_DONOR_AGE ? 'aged_out' : 'ok';
+}
+// Date of birth for a donor profile: required, a real past date, and age 18-60 today.
+// keep = the date already saved: re-sending it unchanged is allowed (a donor who aged out can still edit their name).
+function dateOfBirth(v, today, keep = null) {
+  if (v === undefined || v === null || v === '') fail('Date of birth is required.');
+  if (typeof v !== 'string' || !isRealDate(v)) fail('Date of birth is not a valid date.');
+  if (v > today) fail('Date of birth cannot be in the future.');
+  if (v === keep) return v;
+  if (ageStatus(v, today) !== 'ok') fail(AGE_ERROR);
+  return v;
+}
+
 module.exports = {
   Invalid, fail, GROUPS, COMPAT, CITIES, MOBILE_PREFIXES, clean,
   name, patient, hospital, note, phone, email, password, group, city, pastDate, id,
   text, oneOf, int, groups, futureDate, futureDateTime,
+  MIN_DONOR_AGE, MAX_DONOR_AGE, AGE_ERROR, ageOn, ageStatus, dateOfBirth,
 };

@@ -272,7 +272,7 @@ test('email verification', async () => {
   assert.strictEqual((await guest('/api/auth/verify', 'POST', { token: code })).status, 400);              // used once
   // changing the email makes it unverified again
   const dash = (await donor('/api/me/dashboard')).data;
-  const res = await donor('/api/me/profile', 'PUT', { name: 'New Name', email: 'changed@test.pk', phone: dash.user.phone, blood_group: 'O-', city: 'Multan' });
+  const res = await donor('/api/me/profile', 'PUT', { name: 'New Name', email: 'changed@test.pk', phone: dash.user.phone, blood_group: 'O-', city: 'Multan', date_of_birth: '1995-06-15' });
   assert.strictEqual(res.data.email_changed, true);
   assert.strictEqual((await donor('/api/auth/me')).data.user.email_verified, false);
 });
@@ -280,7 +280,7 @@ test('email verification', async () => {
 test('profile editing is validated and kept unique', async () => {
   const a = await h.signUp(h.donorForm());
   const b = await h.signUp(h.donorForm());
-  const edit = (c, extra) => c('/api/me/profile', 'PUT', { name: 'Edited Person', email: c.user.email, phone: c.user.phone, blood_group: 'A+', city: 'Quetta', ...extra });
+  const edit = (c, extra) => c('/api/me/profile', 'PUT', { name: 'Edited Person', email: c.user.email, phone: c.user.phone, blood_group: 'A+', city: 'Quetta', date_of_birth: '1995-06-15', ...extra });
   assert.strictEqual((await edit(a, { email: b.user.email })).status, 409);
   assert.strictEqual((await edit(a, { phone: b.user.phone })).status, 409);
   assert.strictEqual((await edit(a, { phone: '0423-1234567' })).status, 400);

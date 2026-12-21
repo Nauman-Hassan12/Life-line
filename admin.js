@@ -9,7 +9,7 @@
 //   - PUT /api/admin/reports/:id      -> "Resolve" / "Reopen" buttons in the Reports tab
 //   - PUT /api/admin/requests/:id/verify -> "Verify" / "Reject…" / "Back to pending" (Verify requests tab)
 //   - PUT /api/admin/orgs/:id/approve -> "Approve" / "Withdraw approval" (Hospitals tab)
-//   The overview also feeds the Analytics tab (by blood group / city), Campaigns and the Audit log;
+//   The overview also feeds the Shortage alerts tab (active hospital alerts), the Analytics tab (by blood group / city), Campaigns and the Audit log;
 //   every admin action is written to the audit log.
 // Admin rights are never given through the website, only by the server (see db.js).
 //
@@ -45,6 +45,9 @@ router.get('/overview', async (req, res) => {
     campaigns: await db.all(`SELECT c.id, c.title, c.city, c.starts_at, u.name AS organizer,
       (SELECT COUNT(*) FROM campaign_signups WHERE campaign_id = c.id) AS signups
       FROM campaigns c JOIN users u ON u.id = c.organizer_id WHERE c.removed = 0 ORDER BY c.starts_at DESC`),
+    shortages: await db.all(`SELECT a.id, a.groups, a.level, a.note, a.created_at, a.expires_at, u.name AS org_name, o.city
+      FROM shortage_alerts a JOIN users u ON u.id = a.org_id JOIN organizations o ON o.user_id = a.org_id
+      WHERE a.cancelled = 0 AND a.expires_at > datetime('now') ORDER BY a.level = 'critical' DESC, a.id DESC`),
     audit: await db.all(`SELECT a.action, a.details, a.created_at, u.name AS actor, u.role
       FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id ORDER BY a.id DESC LIMIT 100`),
     users: await db.all(`
